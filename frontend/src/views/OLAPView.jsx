@@ -367,7 +367,7 @@ GROUP BY ${cfg.rows === "time" ? "t." + cfg.tl : cfg.rows}${cfg.cols !== "none" 
               </button>
             ))}
             <button className="btn" disabled={!data} onClick={csv}>
-              Xuất CSV
+              Xuất kết quả pivot (CSV)
             </button>
           </div>
         </div>

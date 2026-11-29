@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import {
   ResponsiveContainer,
   CartesianGrid,
@@ -9,6 +10,7 @@ import {
   ReferenceLine,
 } from "recharts";
 import {
+  downloadExport,
   getDashboardOverview,
   getDssAttribution,
   getOlapMetadata,
@@ -30,6 +32,188 @@ import {
 const MIN_ORDERS = 100;
 const LOW_SAMPLE = 200;
 const TREND_MIN_ORDERS = 50;
+
+function ExportMenu({ year }) {
+  const [open, setOpen] = useState(false);
+  const [busyKey, setBusyKey] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event) => {
+      if (ref.current && !ref.current.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  useEffect(() => {
+    if (!notice || notice.type === "error") return;
+    const timer = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const yearLabel = year === "all" ? "tất cả các năm" : `năm ${year}`;
+
+  const runExport = async (key, path, { query, fallbackFilename }) => {
+    if (busyKey) return;
+    setBusyKey(key);
+    setNotice(null);
+    setOpen(false);
+    try {
+      const filename = await downloadExport(path, { query, fallbackFilename });
+      setNotice({ type: "ok", text: `Đã tải xuống ${filename}` });
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err?.message || "Không thể xuất dữ liệu. Kiểm tra backend đang chạy.",
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const individualItems = [
+    {
+      key: "order-route",
+      label: "Dữ liệu đơn-tuyến (order_route)",
+      hint: `Khớp Dashboard & DSS · ${yearLabel}`,
+      path: "/order-route.csv",
+      query: { year },
+      fallbackFilename: `order_route_${year}.csv`,
+    },
+    {
+      key: "fact",
+      label: "Bảng sự kiện (Fact_Delivery_SLA)",
+      hint: `Hạt sản phẩm, khớp OLAP · ${yearLabel}`,
+      path: "/fact-delivery-sla.csv",
+      query: { year },
+      fallbackFilename: `fact_delivery_sla_${year}.csv`,
+    },
+    {
+      key: "dim-time",
+      label: "Bảng thời gian (Dim_Time)",
+      hint: "Ngày, tháng, quý, năm, thứ",
+      path: "/dim-time.csv",
+      fallbackFilename: "dim_time.csv",
+    },
+    {
+      key: "dim-location",
+      label: "Bảng địa điểm (Dim_Location)",
+      hint: "Mã bưu chính, thành phố, bang, tọa độ",
+      path: "/dim-location.csv",
+      fallbackFilename: "dim_location.csv",
+    },
+    {
+      key: "dim-product",
+      label: "Bảng sản phẩm (Dim_Product)",
+      hint: "Danh mục, khối lượng, thể tích",
+      path: "/dim-product.csv",
+      fallbackFilename: "dim_product.csv",
+    },
+    {
+      key: "dim-seller",
+      label: "Bảng người bán (Dim_Seller)",
+      hint: "Mã người bán, thành phố, bang",
+      path: "/dim-seller.csv",
+      fallbackFilename: "dim_seller.csv",
+    },
+  ];
+
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className="relative" ref={ref}>
+        <button
+          type="button"
+          className="btn btn-main"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          disabled={Boolean(busyKey)}
+          onClick={() => setOpen(!open)}
+        >
+          {busyKey ? "Đang xuất dữ liệu…" : "Xuất dữ liệu Power BI ▾"}
+        </button>
+        {open && (
+          <div
+            role="menu"
+            className="absolute right-0 z-40 mt-1 w-80 panel shadow-lg p-1.5 text-sm"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full text-left px-2.5 py-2 rounded bg-teal-50 hover:bg-teal-100 text-teal-950"
+              onClick={() =>
+                runExport("pbit", "/powerbi-template.pbit", {
+                  fallbackFilename: "olist_powerbi.pbit",
+                })
+              }
+            >
+              <div className="font-semibold">
+                Mẫu Power BI (.pbit) — Mở 1 lần đủ bảng &amp; biểu đồ
+              </div>
+              <div className="text-[11px] text-teal-800">
+                Bấm đúp để Power BI tự nạp dữ liệu, quan hệ, DAX và biểu đồ mẫu
+              </div>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full text-left px-2.5 py-2 mt-1 rounded hover:bg-slate-50"
+              onClick={() =>
+                runExport("bundle", "/powerbi-bundle.zip", {
+                  query: { year },
+                  fallbackFilename: `olist_powerbi_${year}.zip`,
+                })
+              }
+            >
+              <div className="font-medium text-slate-900">
+                Trọn bộ dữ liệu CSV (.zip)
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Đủ 5 bảng Star Schema + đơn-tuyến ({yearLabel}) dùng offline
+              </div>
+            </button>
+            <div className="my-1.5 border-t border-slate-200" />
+            <div className="px-2.5 py-1 text-[11px] font-medium text-slate-500 uppercase tracking-wide">
+              Hoặc tải riêng từng bảng (CSV)
+            </div>
+            {individualItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="menuitem"
+                className="w-full text-left px-2.5 py-1.5 rounded hover:bg-slate-50"
+                onClick={() =>
+                  runExport(item.key, item.path, {
+                    query: item.query,
+                    fallbackFilename: item.fallbackFilename,
+                  })
+                }
+              >
+                <div className="font-medium text-slate-800">{item.label}</div>
+                <div className="text-[11px] text-slate-500">{item.hint}</div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {notice && (
+        <div
+          role={notice.type === "error" ? "alert" : "status"}
+          className={
+            "text-xs px-2.5 py-1 rounded border max-w-md " +
+            (notice.type === "error"
+              ? "bg-red-50 border-red-200 text-red-800"
+              : "bg-teal-50 border-teal-200 text-teal-900")
+          }
+        >
+          {notice.text}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function makeYearOptions(timeRange) {
   const first = Number(timeRange?.min_month?.slice(0, 4));
@@ -150,13 +334,16 @@ export default function DashboardView({ year, setYear, sim, goDss }) {
   ];
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <YearSel year={year} setYear={setYear} years={data.years} />
-        <p className="text-xs text-slate-500 max-w-3xl">
-          Tỷ lệ trễ = đơn-tuyến giao sau ngày dự kiến ÷ tổng đơn-tuyến; tuyến = bang
-          người bán → bang khách hàng. Số liệu lấy từ API DSS để đồng nhất với trang DSS.
-        </p>
+        <div className="flex flex-col items-end">
+          <ExportMenu year={year} />
+        </div>
       </div>
+      <p className="text-xs text-slate-500 max-w-3xl">
+        Tỷ lệ trễ = đơn-tuyến giao sau ngày dự kiến ÷ tổng đơn-tuyến; tuyến = bang
+        người bán → bang khách hàng. 
+      </p>
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
         {cards.map(([t, v, s, hot]) => (
           <div

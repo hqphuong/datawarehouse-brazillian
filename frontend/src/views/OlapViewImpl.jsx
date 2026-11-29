@@ -321,20 +321,24 @@ export default function OlapView({ sim }) {
     opts = timeOptions[filters.level];
   const isRate = cfg.m === "late_rate";
   const csv = () => {
+    const escapeCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const l = [
       [DIMS[cfg.rows], ...data.ck, "Tổng"],
       ...data.body.map((b) => [b.k, ...b.cells.map(val), val(b.tot)]),
+      ["Tổng", ...data.colTot.map(val), val(data.grand)],
     ];
     const u = URL.createObjectURL(
       new Blob(
-        ["\ufeff" + l.map((r) => r.map((x) => `"${x}"`).join(",")).join("\n")],
-        { type: "text/csv" },
+        ["\ufeff" + l.map((r) => r.map(escapeCell).join(",")).join("\n")],
+        { type: "text/csv;charset=utf-8" },
       ),
     );
     const a = document.createElement("a");
     a.href = u;
     a.download = "olap.csv";
+    document.body.appendChild(a);
     a.click();
+    a.remove();
     URL.revokeObjectURL(u);
   };
   if (metadataState.error) return <Errored msg={metadataState.error} retry={metadataState.retry} />;
@@ -542,7 +546,7 @@ export default function OlapView({ sim }) {
               </button>
             ))}
             <button className="btn" disabled={!data} onClick={csv}>
-              Xuất CSV
+              Xuất kết quả pivot (CSV)
             </button>
           </div>
         </div>

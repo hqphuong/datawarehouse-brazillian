@@ -237,12 +237,6 @@ export default function DssView({ year, setYear, sim, initRoute }) {
               <p className="border-t border-slate-200 pt-3">
                 <b>Ghi nhận khuyến nghị:</b> lưu mục đó vào danh sách "Đã ghi nhận" để theo dõi; hệ thống không tự thực hiện hành động.
               </p>
-              <details className="border-t border-slate-200 pt-3">
-                <summary className="cursor-pointer font-semibold">Chi tiết kỹ thuật</summary>
-                <p className="mt-1.5 text-slate-600">
-                  Khoảng tin cậy Wilson, giá trị Shapley, bootstrap 300 lần (seed 42) do backend tính; giao diện chỉ hiển thị.
-                </p>
-              </details>
             </div>
           </Pop>
         </div>

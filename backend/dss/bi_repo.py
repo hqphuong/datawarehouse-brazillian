@@ -7,7 +7,11 @@ user values are always bound parameters.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from . import db
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # ============================================================================
 # OLAP whitelists
@@ -665,3 +669,174 @@ def update_account_password(username: str, password_hash: str) -> None:
         WHERE username = %(username)s;
     """
     db.execute(sql, {"password": password_hash, "username": username})
+
+
+# ===========================================================================
+# Exports (same order-route grain as DSS, for Power BI)
+# ===========================================================================
+ORDER_ROUTE_COLUMNS = (
+    "order_id",
+    "order_date",
+    "seller_state",
+    "customer_state",
+    "route",
+    "year",
+    "quarter",
+    "month",
+    "approval_days",
+    "prep_days",
+    "transit_days",
+    "delay_days",
+    "total_lead_days",
+    "promise_days",
+    "is_late",
+    "payment_type",
+    "review_score",
+)
+DIM_TIME_COLUMNS = (
+    "time_id",
+    "full_date",
+    "month",
+    "year",
+    "quarter",
+    "day_of_week",
+)
+DIM_LOCATION_COLUMNS = (
+    "location_id",
+    "zip_code_prefix",
+    "city",
+    "state",
+    "latitude",
+    "longitude",
+)
+DIM_PRODUCT_COLUMNS = (
+    "product_id",
+    "category_name_english",
+    "weight_g",
+    "volume_cm3",
+)
+DIM_SELLER_COLUMNS = (
+    "seller_id",
+    "location_id",
+    "city",
+    "state",
+)
+FACT_DELIVERY_SLA_COLUMNS = (
+    "order_id",
+    "order_item_id",
+    "product_id",
+    "seller_id",
+    "customer_location_id",
+    "seller_location_id",
+    "time_id",
+    "payment_type",
+    "price",
+    "freight_value",
+    "shipping_limit_date",
+    "approval_time_days",
+    "seller_prep_time_days",
+    "carrier_transit_time_days",
+    "delay_days",
+    "total_lead_days",
+    "promise_days",
+    "distance_km",
+    "review_score",
+    "has_logistics_complaint",
+    "is_late",
+)
+
+
+def ensure_order_route_view() -> None:
+    """Tạo/cập nhật view nếu chưa có; DDL là nguồn duy nhất của grain DSS."""
+    sql = (ROOT / "sql" / "create_order_route_view.sql").read_text(encoding="utf-8")
+    db.execute(sql)
+
+
+def fetch_order_routes(year: str = "all") -> list[dict]:
+    """Một dòng = một đơn-tuyến, lọc theo năm nếu khác ``all``."""
+    ensure_order_route_view()
+    where = "" if year == "all" else "WHERE year = %(year)s"
+    params = {} if year == "all" else {"year": int(year)}
+    sql = f"""
+        SELECT {", ".join(ORDER_ROUTE_COLUMNS)}
+        FROM v_order_route
+        {where}
+        ORDER BY order_id, seller_state, customer_state;
+    """
+    return db.fetch_all(sql, params)
+
+
+def fetch_fact_delivery_sla(year: str = "all") -> list[dict]:
+    """Bảng Fact_Delivery_SLA hạt item (khớp OLAP/Star Schema), lọc theo năm nếu cần."""
+    join_time = "" if year == "all" else "JOIN dim_time t ON f.time_id = t.time_id"
+    where = "" if year == "all" else "WHERE t.year = %(year)s"
+    params = {} if year == "all" else {"year": int(year)}
+    sql = f"""
+        SELECT
+            f.order_id,
+            f.order_item_id,
+            f.product_id,
+            f.seller_id,
+            f.customer_location_id,
+            f.seller_location_id,
+            f.time_id,
+            f.payment_type,
+            f.price,
+            f.freight_value,
+            f.shipping_limit_date,
+            f.approval_time_days,
+            f.seller_prep_time_days,
+            f.carrier_transit_time_days,
+            f.delay_days,
+            f.total_lead_days,
+            f.promise_days,
+            f.distance_km,
+            f.review_score,
+            f.has_logistics_complaint,
+            (f.delay_days > 0) AS is_late
+        FROM fact_delivery_sla f
+        {join_time}
+        {where}
+        ORDER BY f.order_id, f.order_item_id;
+    """
+    return db.fetch_all(sql, params)
+
+
+def fetch_dim_time() -> list[dict]:
+    """Toàn bộ chiều thời gian, khớp bảng Dim_Time trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_TIME_COLUMNS)}
+        FROM dim_time
+        ORDER BY time_id;
+    """
+    return db.fetch_all(sql)
+
+
+def fetch_dim_location() -> list[dict]:
+    """Toàn bộ chiều địa điểm, khớp bảng Dim_Location trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_LOCATION_COLUMNS)}
+        FROM dim_location
+        ORDER BY location_id;
+    """
+    return db.fetch_all(sql)
+
+
+def fetch_dim_product() -> list[dict]:
+    """Toàn bộ chiều sản phẩm, khớp bảng Dim_Product trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_PRODUCT_COLUMNS)}
+        FROM dim_product
+        ORDER BY product_id;
+    """
+    return db.fetch_all(sql)
+
+
+def fetch_dim_seller() -> list[dict]:
+    """Toàn bộ chiều người bán, khớp bảng Dim_Seller trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_SELLER_COLUMNS)}
+        FROM dim_seller
+        ORDER BY seller_id;
+    """
+    return db.fetch_all(sql)

@@ -13,6 +13,7 @@ from .api import bp
 from .auth_api import bp as auth_bp
 from .bi_api import bp as bi_bp
 from .config import load_config
+from .export_api import bp as export_bp
 from .json_provider import DssJSONProvider
 from .olap_api import bp as olap_bp
 
@@ -100,6 +101,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(bp)
     app.register_blueprint(bi_bp)
     app.register_blueprint(olap_bp)
+    app.register_blueprint(export_bp)
     app.register_blueprint(auth_bp)
 
     @app.before_request
