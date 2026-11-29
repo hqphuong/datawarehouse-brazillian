@@ -7,7 +7,11 @@ user values are always bound parameters.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from . import db
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # ============================================================================
 # OLAP whitelists
@@ -401,37 +405,72 @@ def get_kpi(filters: dict | None = None):
     }
 
 
-def get_late_trend(granularity: str = "month", filters: dict | None = None):
-    """Late delivery trend aggregated by period (month, quarter or year)."""
+def _order_route_cte(filters: dict | None = None) -> tuple[str, dict]:
+    """CTE dùng chung: 1 dòng = 1 (đơn hàng, tuyến), cùng grain với KPI DSS.
+
+    Fact có hạt item; gộp theo order_id + bang người bán/khách rồi loại các
+    order-route có giai đoạn âm (quy ước của DSS). Không đổi công thức DSS.
+    """
     conditions, params = build_filter_conditions(filters)
-    conditions.append("t.year IS NOT NULL")
-
-    if granularity == "quarter":
-        group_cols = "t.year, t.quarter"
-        order_cols = "t.year, t.quarter"
-        select_cols = "t.year, t.quarter, NULL AS month"
-    elif granularity == "year":
-        group_cols = "t.year"
-        order_cols = "t.year"
-        select_cols = "t.year, NULL AS quarter, NULL AS month"
-    else:  # month
-        group_cols = "t.year, t.month"
-        order_cols = "t.year, t.month"
-        select_cols = "t.year, NULL AS quarter, t.month"
-
-    where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    conditions.extend(
+        ["sell_loc.state IS NOT NULL", "cust_loc.state IS NOT NULL"]
+    )
+    where_sql = "WHERE " + " AND ".join(conditions)
 
     sql = f"""
+        WITH order_routes AS (
+            SELECT DISTINCT ON (f.order_id, sell_loc.state, cust_loc.state)
+                f.order_id,
+                sell_loc.state AS seller_state,
+                cust_loc.state AS customer_state,
+                t.year,
+                t.month,
+                t.quarter,
+                f.approval_time_days AS approval,
+                f.seller_prep_time_days AS prep,
+                f.carrier_transit_time_days AS transit,
+                f.delay_days AS delay_days,
+                f.total_lead_days AS total_lead_days
+            FROM fact_delivery_sla f
+            LEFT JOIN dim_time t ON f.time_id = t.time_id
+            LEFT JOIN dim_location cust_loc ON f.customer_location_id = cust_loc.location_id
+            LEFT JOIN dim_location sell_loc ON f.seller_location_id = sell_loc.location_id
+            {where_sql}
+            ORDER BY f.order_id, sell_loc.state, cust_loc.state, f.order_item_id
+        ),
+        valid_routes AS (
+            SELECT * FROM order_routes
+            WHERE approval >= 0 AND prep >= 0 AND transit >= 0
+        )
+    """
+    return sql, params
+
+
+def get_late_trend(granularity: str = "month", filters: dict | None = None):
+    """Late delivery trend by period, on the order-route grain."""
+    cte_sql, params = _order_route_cte(filters)
+
+    if granularity == "quarter":
+        group_cols = "year, quarter"
+        order_cols = "year, quarter"
+        select_cols = "year, quarter, NULL AS month"
+    elif granularity == "year":
+        group_cols = "year"
+        order_cols = "year"
+        select_cols = "year, NULL AS quarter, NULL AS month"
+    else:  # month
+        group_cols = "year, month"
+        order_cols = "year, month"
+        select_cols = "year, NULL AS quarter, month"
+
+    sql = cte_sql + f"""
         SELECT
             {select_cols},
             COUNT(*) AS order_count,
-            COUNT(CASE WHEN f.delay_days > 0 THEN 1 END) AS late_count,
-            AVG(f.total_lead_days) AS avg_delivery_time
-        FROM fact_delivery_sla f
-        JOIN dim_time t ON f.time_id = t.time_id
-        LEFT JOIN dim_location cust_loc ON f.customer_location_id = cust_loc.location_id
-        LEFT JOIN dim_location sell_loc ON f.seller_location_id = sell_loc.location_id
-        {where_sql}
+            COUNT(CASE WHEN delay_days > 0 THEN 1 END) AS late_count,
+            AVG(total_lead_days) AS avg_delivery_time
+        FROM valid_routes
+        WHERE year IS NOT NULL
         GROUP BY {group_cols}
         ORDER BY {order_cols};
     """
@@ -439,22 +478,17 @@ def get_late_trend(granularity: str = "month", filters: dict | None = None):
 
 
 def get_sla_breakdown(filters: dict | None = None):
-    """Stage-by-stage SLA breakdown times."""
-    conditions, params = build_filter_conditions(filters)
-    where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    """Stage-by-stage SLA breakdown times on the order-route grain."""
+    cte_sql, params = _order_route_cte(filters)
 
-    sql = f"""
+    sql = cte_sql + """
         SELECT
             COUNT(*) AS order_count,
-            AVG(f.approval_time_days) AS avg_approval_time,
-            AVG(CASE WHEN f.seller_prep_time_days >= 0 THEN f.seller_prep_time_days END) AS avg_prep_time,
-            AVG(CASE WHEN f.carrier_transit_time_days >= 0 THEN f.carrier_transit_time_days END) AS avg_transit_time,
-            AVG(f.total_lead_days) AS avg_delivery_time
-        FROM fact_delivery_sla f
-        LEFT JOIN dim_time t ON f.time_id = t.time_id
-        LEFT JOIN dim_location cust_loc ON f.customer_location_id = cust_loc.location_id
-        LEFT JOIN dim_location sell_loc ON f.seller_location_id = sell_loc.location_id
-        {where_sql};
+            AVG(approval) AS avg_approval_time,
+            AVG(prep) AS avg_prep_time,
+            AVG(transit) AS avg_transit_time,
+            AVG(total_lead_days) AS avg_delivery_time
+        FROM valid_routes;
     """
     row = db.fetch_one(sql, params)
 
@@ -529,25 +563,18 @@ def get_orders(
 
 
 def get_regions(filters: dict | None = None):
-    """Regional routes grouped by seller_state and customer_state."""
-    conditions, params = build_filter_conditions(filters)
-    conditions.append("cust_loc.state IS NOT NULL")
-    conditions.append("sell_loc.state IS NOT NULL")
-    where_sql = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    """Regional routes grouped by seller/customer state, order-route grain."""
+    cte_sql, params = _order_route_cte(filters)
 
-    sql = f"""
+    sql = cte_sql + """
         SELECT
-            sell_loc.state AS seller_state,
-            cust_loc.state AS customer_state,
+            seller_state,
+            customer_state,
             COUNT(*) AS order_count,
-            COUNT(CASE WHEN f.delay_days > 0 THEN 1 END) AS late_count,
-            AVG(f.total_lead_days) AS avg_delivery_time
-        FROM fact_delivery_sla f
-        JOIN dim_location cust_loc ON f.customer_location_id = cust_loc.location_id
-        JOIN dim_location sell_loc ON f.seller_location_id = sell_loc.location_id
-        LEFT JOIN dim_time t ON f.time_id = t.time_id
-        {where_sql}
-        GROUP BY sell_loc.state, cust_loc.state
+            COUNT(CASE WHEN delay_days > 0 THEN 1 END) AS late_count,
+            AVG(total_lead_days) AS avg_delivery_time
+        FROM valid_routes
+        GROUP BY seller_state, customer_state
         ORDER BY order_count DESC, avg_delivery_time DESC;
     """
     return db.fetch_all(sql, params)
@@ -642,3 +669,174 @@ def update_account_password(username: str, password_hash: str) -> None:
         WHERE username = %(username)s;
     """
     db.execute(sql, {"password": password_hash, "username": username})
+
+
+# ===========================================================================
+# Exports (same order-route grain as DSS, for Power BI)
+# ===========================================================================
+ORDER_ROUTE_COLUMNS = (
+    "order_id",
+    "order_date",
+    "seller_state",
+    "customer_state",
+    "route",
+    "year",
+    "quarter",
+    "month",
+    "approval_days",
+    "prep_days",
+    "transit_days",
+    "delay_days",
+    "total_lead_days",
+    "promise_days",
+    "is_late",
+    "payment_type",
+    "review_score",
+)
+DIM_TIME_COLUMNS = (
+    "time_id",
+    "full_date",
+    "month",
+    "year",
+    "quarter",
+    "day_of_week",
+)
+DIM_LOCATION_COLUMNS = (
+    "location_id",
+    "zip_code_prefix",
+    "city",
+    "state",
+    "latitude",
+    "longitude",
+)
+DIM_PRODUCT_COLUMNS = (
+    "product_id",
+    "category_name_english",
+    "weight_g",
+    "volume_cm3",
+)
+DIM_SELLER_COLUMNS = (
+    "seller_id",
+    "location_id",
+    "city",
+    "state",
+)
+FACT_DELIVERY_SLA_COLUMNS = (
+    "order_id",
+    "order_item_id",
+    "product_id",
+    "seller_id",
+    "customer_location_id",
+    "seller_location_id",
+    "time_id",
+    "payment_type",
+    "price",
+    "freight_value",
+    "shipping_limit_date",
+    "approval_time_days",
+    "seller_prep_time_days",
+    "carrier_transit_time_days",
+    "delay_days",
+    "total_lead_days",
+    "promise_days",
+    "distance_km",
+    "review_score",
+    "has_logistics_complaint",
+    "is_late",
+)
+
+
+def ensure_order_route_view() -> None:
+    """Tạo/cập nhật view nếu chưa có; DDL là nguồn duy nhất của grain DSS."""
+    sql = (ROOT / "sql" / "create_order_route_view.sql").read_text(encoding="utf-8")
+    db.execute(sql)
+
+
+def fetch_order_routes(year: str = "all") -> list[dict]:
+    """Một dòng = một đơn-tuyến, lọc theo năm nếu khác ``all``."""
+    ensure_order_route_view()
+    where = "" if year == "all" else "WHERE year = %(year)s"
+    params = {} if year == "all" else {"year": int(year)}
+    sql = f"""
+        SELECT {", ".join(ORDER_ROUTE_COLUMNS)}
+        FROM v_order_route
+        {where}
+        ORDER BY order_id, seller_state, customer_state;
+    """
+    return db.fetch_all(sql, params)
+
+
+def fetch_fact_delivery_sla(year: str = "all") -> list[dict]:
+    """Bảng Fact_Delivery_SLA hạt item (khớp OLAP/Star Schema), lọc theo năm nếu cần."""
+    join_time = "" if year == "all" else "JOIN dim_time t ON f.time_id = t.time_id"
+    where = "" if year == "all" else "WHERE t.year = %(year)s"
+    params = {} if year == "all" else {"year": int(year)}
+    sql = f"""
+        SELECT
+            f.order_id,
+            f.order_item_id,
+            f.product_id,
+            f.seller_id,
+            f.customer_location_id,
+            f.seller_location_id,
+            f.time_id,
+            f.payment_type,
+            f.price,
+            f.freight_value,
+            f.shipping_limit_date,
+            f.approval_time_days,
+            f.seller_prep_time_days,
+            f.carrier_transit_time_days,
+            f.delay_days,
+            f.total_lead_days,
+            f.promise_days,
+            f.distance_km,
+            f.review_score,
+            f.has_logistics_complaint,
+            (f.delay_days > 0) AS is_late
+        FROM fact_delivery_sla f
+        {join_time}
+        {where}
+        ORDER BY f.order_id, f.order_item_id;
+    """
+    return db.fetch_all(sql, params)
+
+
+def fetch_dim_time() -> list[dict]:
+    """Toàn bộ chiều thời gian, khớp bảng Dim_Time trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_TIME_COLUMNS)}
+        FROM dim_time
+        ORDER BY time_id;
+    """
+    return db.fetch_all(sql)
+
+
+def fetch_dim_location() -> list[dict]:
+    """Toàn bộ chiều địa điểm, khớp bảng Dim_Location trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_LOCATION_COLUMNS)}
+        FROM dim_location
+        ORDER BY location_id;
+    """
+    return db.fetch_all(sql)
+
+
+def fetch_dim_product() -> list[dict]:
+    """Toàn bộ chiều sản phẩm, khớp bảng Dim_Product trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_PRODUCT_COLUMNS)}
+        FROM dim_product
+        ORDER BY product_id;
+    """
+    return db.fetch_all(sql)
+
+
+def fetch_dim_seller() -> list[dict]:
+    """Toàn bộ chiều người bán, khớp bảng Dim_Seller trong warehouse."""
+    sql = f"""
+        SELECT {", ".join(DIM_SELLER_COLUMNS)}
+        FROM dim_seller
+        ORDER BY seller_id;
+    """
+    return db.fetch_all(sql)

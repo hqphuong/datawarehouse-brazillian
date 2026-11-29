@@ -9,7 +9,9 @@ from dotenv import load_dotenv
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = BACKEND_DIR.parent
+# Ưu tiên .env ở gốc dự án (theo .env.example mới), fallback sang backend/.env nếu còn biến cũ.
 load_dotenv(PROJECT_DIR / ".env", override=True)
+load_dotenv(BACKEND_DIR / ".env", override=False)
 
 TRUTHY = {"1", "true", "yes", "on"}
 

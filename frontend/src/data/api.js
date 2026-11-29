@@ -17,7 +17,7 @@ async function request(path, { method = "GET", query, body, signal } = {}) {
   });
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(data?.message || `API request failed (${response.status})`);
+    throw new Error(data?.error || data?.message || `API request failed (${response.status})`);
   }
   return data;
 }
@@ -93,3 +93,60 @@ export const getDssActions = (signal) => request("/dss/actions", { signal });
 
 export const postDssAction = (body, signal) =>
   request("/dss/actions", { method: "POST", body, signal });
+
+export const patchDssAction = (id, status, signal) =>
+  request(`/dss/actions/${id}`, { method: "PATCH", body: { status }, signal });
+
+/* ---------- Export (Power BI) ---------- */
+
+export function buildExportUrl(path, query) {
+  const url = new URL(`${API_BASE}/export${path}`, window.location.origin);
+  Object.entries(query || {}).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== "") {
+      url.searchParams.set(key, value);
+    }
+  });
+  return url.toString();
+}
+
+function filenameFromDisposition(header, fallback) {
+  if (!header) return fallback;
+  const match = header.match(/filename="?([^";]+)"?/i);
+  return match?.[1] || fallback;
+}
+
+export async function downloadExport(path, { query, fallbackFilename, signal } = {}) {
+  const url = buildExportUrl(path, query);
+  const response = await fetch(url, {
+    method: "GET",
+    credentials: "same-origin",
+    signal,
+  });
+  if (!response.ok) {
+    let message = `Xuất dữ liệu thất bại (${response.status})`;
+    try {
+      const data = await response.json();
+      message = data?.message || data?.error || message;
+    } catch {
+      // Non-JSON error response (e.g. proxy error when backend is down)
+    }
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  const filename = filenameFromDisposition(
+    response.headers.get("Content-Disposition"),
+    fallbackFilename || "export.csv",
+  );
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+  return filename;
+}
