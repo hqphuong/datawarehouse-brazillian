@@ -984,7 +984,7 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
                     Toàn hệ thống: trễ {int(br.promise_summary.late_orders_before)} → {int(br.promise_summary.late_orders_after)} đơn; ròng <b>{int(br.promise_summary.net_avoided_orders)}</b> (phát sinh {int(br.promise_summary.new_late_orders)} đơn trễ mới).
                   </p>
                 )}
-                <Note>Đổi ngày cam kết chỉ đổi định nghĩa “trễ”, không rút ngắn thời gian giao. Bảng tính theo từng nhóm khối lượng hàng ở mức phục vụ 90% (khớp trực tiếp với nhóm Chính sách cam kết trong Tổng hợp hành động).</Note>
+                <Note>Đổi ngày cam kết chỉ đổi định nghĩa “trễ”, không rút ngắn thời gian giao. Bảng tính theo từng nhóm khối lượng hàng ở mức phục vụ 95% (khớp trực tiếp với nhóm Chính sách cam kết trong Tổng hợp hành động).</Note>
               </>
             )}
           </Block>
