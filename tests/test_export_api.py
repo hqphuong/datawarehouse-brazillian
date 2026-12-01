@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import json
 import xml.etree.ElementTree as ET
@@ -219,6 +220,44 @@ def test_powerbi_template_downloads_file_when_present(client, monkeypatch, tmp_p
     assert res.data == b"PK\x03\x04fake-pbit-content"
 
 
+def test_powerbi_report_pbix_returns_404_when_missing(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        export_api, "POWERBI_REPORT_PATH", tmp_path / "missing.pbix"
+    )
+    res = client.get("/api/export/powerbi-report.pbix")
+    assert res.status_code == 404
+    assert "olist_powerbi.pbix" in res.get_json()["message"]
+
+
+def test_powerbi_report_pbix_downloads_file_when_present(client, monkeypatch, tmp_path):
+    fake_pbix = tmp_path / "olist_powerbi.pbix"
+    fake_pbix.write_bytes(b"PK\x03\x04fake-pbix-content")
+    monkeypatch.setattr(export_api, "POWERBI_REPORT_PATH", fake_pbix)
+
+    res = client.get("/api/export/powerbi-report.pbix")
+    assert res.status_code == 200
+    assert res.headers["Content-Disposition"] == (
+        'attachment; filename="olist_powerbi.pbix"'
+    )
+    assert res.data == b"PK\x03\x04fake-pbix-content"
+
+
+def test_csv_export_supports_gzip_compression(client, monkeypatch):
+    monkeypatch.setattr(
+        repo, "fetch_dim_time", lambda: _fake_rows(DIM_TIME_HEADER, 25)
+    )
+    res = client.get(
+        "/api/export/dim-time.csv",
+        headers={"Accept-Encoding": "gzip, deflate"},
+    )
+    assert res.status_code == 200
+    assert res.headers.get("Content-Encoding") == "gzip"
+    decoded = gzip.decompress(res.data).decode("utf-8")
+    rows = list(csv.reader(io.StringIO(decoded)))
+    assert rows[0] == DIM_TIME_HEADER
+    assert len(rows) - 1 == 25
+
+
 def test_generated_powerbi_template_structure_is_valid(client):
     """Kiểm tra file reports/olist_powerbi.pbit thật có đủ cấu trúc OPC/TMSL/Layout hợp lệ."""
     res = client.get("/api/export/powerbi-template.pbit")
@@ -321,13 +360,16 @@ def test_view_matches_dss_order_route_count_in_postgres():
 
 
 def test_star_schema_exports_run_against_postgres():
-    """Xác minh truy vấn SQL cho Fact + 4 Dim chạy đúng trên PostgreSQL thật."""
+    """Xác minh truy vấn SQL và PostgreSQL COPY cho Fact + 4 Dim chạy đúng trên PostgreSQL thật."""
     try:
         dim_time = repo.fetch_dim_time()
         dim_location = repo.fetch_dim_location()
         dim_product = repo.fetch_dim_product()
         dim_seller = repo.fetch_dim_seller()
         fact_2016 = repo.fetch_fact_delivery_sla("2016")
+        copy_order_route = repo.export_order_routes_csv("2016")
+        copy_fact = repo.export_fact_delivery_sla_csv("2016")
+        copy_dim_time = repo.export_dim_time_csv()
     except psycopg2.Error as exc:
         pytest.skip(f"PostgreSQL không sẵn sàng: {exc}")
     assert len(dim_time) > 0
@@ -336,3 +378,16 @@ def test_star_schema_exports_run_against_postgres():
     assert len(dim_seller) > 0
     assert len(fact_2016) > 0
     assert set(fact_2016[0].keys()) == set(FACT_HEADER)
+
+    or_rows = list(csv.reader(io.StringIO(copy_order_route.decode("utf-8"))))
+    assert or_rows[0] == ORDER_ROUTE_HEADER
+    assert or_rows[1][ORDER_ROUTE_HEADER.index("is_late")] in {"true", "false"}
+
+    fact_rows = list(csv.reader(io.StringIO(copy_fact.decode("utf-8"))))
+    assert fact_rows[0] == FACT_HEADER
+    assert len(fact_rows) - 1 == len(fact_2016)
+    assert fact_rows[1][FACT_HEADER.index("is_late")] in {"true", "false"}
+
+    dt_rows = list(csv.reader(io.StringIO(copy_dim_time.decode("utf-8"))))
+    assert dt_rows[0] == DIM_TIME_HEADER
+    assert len(dt_rows) - 1 == len(dim_time)

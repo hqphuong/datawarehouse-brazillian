@@ -1,21 +1,27 @@
-"""CSV & ZIP exports for Power BI (``/api/export/*``).
+"""CSV, ZIP, PBIT & PBIX exports for Power BI (``/api/export/*``).
 
 Consistent with the rest of the BI/OLAP/DSS endpoints (``/api/dashboard/*``,
 ``/api/olap/*``, ``/api/dss/*``), these endpoints are accessible without a
 separate session cookie so users can download directly from the Dashboard UI
 or connect Power BI Desktop via ``Get Data -> Web``.
+
+Performance: outside test mode, CSV endpoints use PostgreSQL
+``COPY ... TO STDOUT WITH (FORMAT CSV, HEADER TRUE)``, in-memory caching, and
+optional HTTP ``gzip`` compression when the client accepts it.
 """
 
 from __future__ import annotations
 
 import csv
+import gzip
 import io
 import math
 import re
+import threading
 import zipfile
 from pathlib import Path
 
-from flask import Blueprint, Response, current_app, request
+from flask import Blueprint, Response, current_app, request, send_file
 
 from . import bi_repo as repo
 from .api_errors import ApiError, register_error_handlers
@@ -25,6 +31,18 @@ register_error_handlers(bp)
 
 ROOT = Path(__file__).resolve().parents[2]
 POWERBI_TEMPLATE_PATH = ROOT / "reports" / "olist_powerbi.pbit"
+POWERBI_REPORT_PATH = ROOT / "reports" / "olist_powerbi.pbix"
+
+_CACHE_LOCK = threading.Lock()
+_CSV_CACHE: dict[tuple[str, str], bytes] = {}
+_GZIP_CACHE: dict[tuple[str, str], bytes] = {}
+
+
+def clear_export_cache() -> None:
+    """Xóa cache CSV/gzip trong RAM (dùng cho test hoặc sau khi chạy lại ETL)."""
+    with _CACHE_LOCK:
+        _CSV_CACHE.clear()
+        _GZIP_CACHE.clear()
 
 
 def _year_arg() -> str:
@@ -56,14 +74,73 @@ def _csv_bytes(columns, rows) -> bytes:
     return buffer.getvalue().encode("utf-8")
 
 
-def _csv_response(columns, rows, filename: str) -> Response:
+def _accepts_gzip() -> bool:
+    encoding = request.headers.get("Accept-Encoding", "")
+    return "gzip" in encoding.lower()
+
+
+def _get_csv_payload(
+    cache_key: tuple[str, str],
+    *,
+    fast_builder,
+    columns,
+    rows_loader,
+) -> bytes:
+    """Lấy CSV bytes: dùng PostgreSQL COPY + cache RAM khi chạy thật, fallback rows_loader trong test."""
+    if current_app.config.get("TESTING"):
+        return _csv_bytes(columns, rows_loader())
+
+    with _CACHE_LOCK:
+        cached = _CSV_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    raw = fast_builder()
+    with _CACHE_LOCK:
+        _CSV_CACHE[cache_key] = raw
+    return raw
+
+
+def _csv_response(
+    cache_key: tuple[str, str],
+    *,
+    fast_builder,
+    columns,
+    rows_loader,
+    filename: str,
+) -> Response:
+    raw = _get_csv_payload(
+        cache_key,
+        fast_builder=fast_builder,
+        columns=columns,
+        rows_loader=rows_loader,
+    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Access-Control-Expose-Headers": "Content-Disposition",
+        "Vary": "Accept-Encoding",
+    }
+    if _accepts_gzip():
+        if current_app.config.get("TESTING"):
+            payload = gzip.compress(raw, compresslevel=5)
+        else:
+            with _CACHE_LOCK:
+                payload = _GZIP_CACHE.get(cache_key)
+            if payload is None:
+                payload = gzip.compress(raw, compresslevel=5)
+                with _CACHE_LOCK:
+                    _GZIP_CACHE[cache_key] = payload
+        headers["Content-Encoding"] = "gzip"
+        return Response(
+            payload,
+            content_type="text/csv; charset=utf-8",
+            headers=headers,
+        )
+
     return Response(
-        _csv_bytes(columns, rows),
+        raw,
         content_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Access-Control-Expose-Headers": "Content-Disposition",
-        },
+        headers=headers,
     )
 
 
@@ -126,9 +203,11 @@ def order_route_csv():
     year = _year_arg()
     current_app.logger.info("Exporting order-route CSV for year=%s", year)
     return _csv_response(
-        repo.ORDER_ROUTE_COLUMNS,
-        repo.fetch_order_routes(year),
-        f"order_route_{year}.csv",
+        ("order_route", year),
+        fast_builder=lambda: repo.export_order_routes_csv(year),
+        columns=repo.ORDER_ROUTE_COLUMNS,
+        rows_loader=lambda: repo.fetch_order_routes(year),
+        filename=f"order_route_{year}.csv",
     )
 
 
@@ -137,23 +216,35 @@ def fact_delivery_sla_csv():
     year = _year_arg()
     current_app.logger.info("Exporting fact-delivery-sla CSV for year=%s", year)
     return _csv_response(
-        repo.FACT_DELIVERY_SLA_COLUMNS,
-        repo.fetch_fact_delivery_sla(year),
-        f"fact_delivery_sla_{year}.csv",
+        ("fact_delivery_sla", year),
+        fast_builder=lambda: repo.export_fact_delivery_sla_csv(year),
+        columns=repo.FACT_DELIVERY_SLA_COLUMNS,
+        rows_loader=lambda: repo.fetch_fact_delivery_sla(year),
+        filename=f"fact_delivery_sla_{year}.csv",
     )
 
 
 @bp.get("/dim-time.csv")
 def dim_time_csv():
     current_app.logger.info("Exporting dim-time CSV")
-    return _csv_response(repo.DIM_TIME_COLUMNS, repo.fetch_dim_time(), "dim_time.csv")
+    return _csv_response(
+        ("dim_time", "all"),
+        fast_builder=repo.export_dim_time_csv,
+        columns=repo.DIM_TIME_COLUMNS,
+        rows_loader=repo.fetch_dim_time,
+        filename="dim_time.csv",
+    )
 
 
 @bp.get("/dim-location.csv")
 def dim_location_csv():
     current_app.logger.info("Exporting dim-location CSV")
     return _csv_response(
-        repo.DIM_LOCATION_COLUMNS, repo.fetch_dim_location(), "dim_location.csv"
+        ("dim_location", "all"),
+        fast_builder=repo.export_dim_location_csv,
+        columns=repo.DIM_LOCATION_COLUMNS,
+        rows_loader=repo.fetch_dim_location,
+        filename="dim_location.csv",
     )
 
 
@@ -161,7 +252,11 @@ def dim_location_csv():
 def dim_product_csv():
     current_app.logger.info("Exporting dim-product CSV")
     return _csv_response(
-        repo.DIM_PRODUCT_COLUMNS, repo.fetch_dim_product(), "dim_product.csv"
+        ("dim_product", "all"),
+        fast_builder=repo.export_dim_product_csv,
+        columns=repo.DIM_PRODUCT_COLUMNS,
+        rows_loader=repo.fetch_dim_product,
+        filename="dim_product.csv",
     )
 
 
@@ -169,7 +264,11 @@ def dim_product_csv():
 def dim_seller_csv():
     current_app.logger.info("Exporting dim-seller CSV")
     return _csv_response(
-        repo.DIM_SELLER_COLUMNS, repo.fetch_dim_seller(), "dim_seller.csv"
+        ("dim_seller", "all"),
+        fast_builder=repo.export_dim_seller_csv,
+        columns=repo.DIM_SELLER_COLUMNS,
+        rows_loader=repo.fetch_dim_seller,
+        filename="dim_seller.csv",
     )
 
 
@@ -181,29 +280,57 @@ def powerbi_bundle_zip():
     with zipfile.ZipFile(archive, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
             f"order_route_{year}.csv",
-            _csv_bytes(repo.ORDER_ROUTE_COLUMNS, repo.fetch_order_routes(year)),
+            _get_csv_payload(
+                ("order_route", year),
+                fast_builder=lambda: repo.export_order_routes_csv(year),
+                columns=repo.ORDER_ROUTE_COLUMNS,
+                rows_loader=lambda: repo.fetch_order_routes(year),
+            ),
         )
         zf.writestr(
             f"fact_delivery_sla_{year}.csv",
-            _csv_bytes(
-                repo.FACT_DELIVERY_SLA_COLUMNS, repo.fetch_fact_delivery_sla(year)
+            _get_csv_payload(
+                ("fact_delivery_sla", year),
+                fast_builder=lambda: repo.export_fact_delivery_sla_csv(year),
+                columns=repo.FACT_DELIVERY_SLA_COLUMNS,
+                rows_loader=lambda: repo.fetch_fact_delivery_sla(year),
             ),
         )
         zf.writestr(
             "dim_time.csv",
-            _csv_bytes(repo.DIM_TIME_COLUMNS, repo.fetch_dim_time()),
+            _get_csv_payload(
+                ("dim_time", "all"),
+                fast_builder=repo.export_dim_time_csv,
+                columns=repo.DIM_TIME_COLUMNS,
+                rows_loader=repo.fetch_dim_time,
+            ),
         )
         zf.writestr(
             "dim_location.csv",
-            _csv_bytes(repo.DIM_LOCATION_COLUMNS, repo.fetch_dim_location()),
+            _get_csv_payload(
+                ("dim_location", "all"),
+                fast_builder=repo.export_dim_location_csv,
+                columns=repo.DIM_LOCATION_COLUMNS,
+                rows_loader=repo.fetch_dim_location,
+            ),
         )
         zf.writestr(
             "dim_product.csv",
-            _csv_bytes(repo.DIM_PRODUCT_COLUMNS, repo.fetch_dim_product()),
+            _get_csv_payload(
+                ("dim_product", "all"),
+                fast_builder=repo.export_dim_product_csv,
+                columns=repo.DIM_PRODUCT_COLUMNS,
+                rows_loader=repo.fetch_dim_product,
+            ),
         )
         zf.writestr(
             "dim_seller.csv",
-            _csv_bytes(repo.DIM_SELLER_COLUMNS, repo.fetch_dim_seller()),
+            _get_csv_payload(
+                ("dim_seller", "all"),
+                fast_builder=repo.export_dim_seller_csv,
+                columns=repo.DIM_SELLER_COLUMNS,
+                rows_loader=repo.fetch_dim_seller,
+            ),
         )
         zf.writestr(
             "README_PowerBI.txt",
@@ -218,6 +345,26 @@ def powerbi_bundle_zip():
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+@bp.get("/powerbi-report.pbix")
+def powerbi_report_pbix():
+    if not POWERBI_REPORT_PATH.is_file():
+        raise ApiError(
+            "Chưa có file báo cáo Power BI (reports/olist_powerbi.pbix). "
+            "Hãy lưu bản .pbix vào thư mục reports/ trước khi tải.",
+            404,
+        )
+    current_app.logger.info("Exporting Power BI report %s", POWERBI_REPORT_PATH)
+    response = send_file(
+        POWERBI_REPORT_PATH,
+        mimetype="application/octet-stream",
+        as_attachment=True,
+        download_name="olist_powerbi.pbix",
+    )
+    response.headers["Content-Disposition"] = 'attachment; filename="olist_powerbi.pbix"'
+    response.headers["Access-Control-Expose-Headers"] = "Content-Disposition"
+    return response
 
 
 @bp.get("/powerbi-template.pbit")

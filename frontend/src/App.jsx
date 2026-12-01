@@ -3,7 +3,9 @@ import "./App.css";
 import DashboardView from "./views/DashboardView.js";
 import OlapView from "./views/OlapView.js";
 import DssView from "./views/DssView.js";
-import { DEV } from "./utils/utils.js";
+import { DEV, Pill, int, pct } from "./utils/utils.js";
+import { routeLabel } from "./data/dssAdapter.js";
+import { Status } from "./views/dssParts.jsx";
 import LoginView from "./components/LoginView.jsx";
 import {
   getAuthSession,
@@ -19,8 +21,11 @@ export default function App() {
   const [page, setPage] = useState("dashboard"),
     [open, setOpen] = useState(true),
     [year, setYear] = useState("all"),
+    [dssVisited, setDssVisited] = useState(false),
+    [dssYear, setDssYear] = useState("all"),
     [sim, setSim] = useState({ error: false }),
     [dssRoute, setDssRoute] = useState(null),
+    [dssHeader, setDssHeader] = useState(null),
     [username, setUsername] = useState(null),
     [authChecking, setAuthChecking] = useState(true),
     [authError, setAuthError] = useState(""),
@@ -111,9 +116,23 @@ export default function App() {
     ["olap", "▤", "OLAP"],
     ["dss", "◆", "DSS"],
   ];
+  const openPage = (nextPage) => {
+    setDssRoute(null);
+    if (nextPage === "dss") {
+      setDssVisited(true);
+      setDssYear(year);
+    }
+    setPage(nextPage);
+  };
   const goDss = (r) => {
     setDssRoute(r || null);
+    setDssVisited(true);
+    setDssYear(year);
     setPage("dss");
+  };
+  const changeDssYear = (nextYear) => {
+    setYear(nextYear);
+    setDssYear(nextYear);
   };
   return (
     <div className="min-h-screen flex">
@@ -145,10 +164,7 @@ export default function App() {
             <button
               key={k}
               aria-current={page === k}
-              onClick={() => {
-                setDssRoute(null);
-                setPage(k);
-              }}
+              onClick={() => openPage(k)}
               className={
                 "w-full flex items-center gap-3 px-3 py-2 rounded text-sm text-left " +
                 (page === k
@@ -186,20 +202,51 @@ export default function App() {
         )}
       </aside>
       <main className="flex-1 min-w-0">
-        <header className="sticky top-0 z-30 bg-white border-b border-slate-300 px-5 py-2.5 flex items-center justify-between gap-3">
-          <div>
-            <h1 className="font-semibold leading-tight">{TITLES[page]}</h1>
+        <header className="sticky top-0 z-30 bg-white border-b border-slate-300 px-5 py-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="font-semibold leading-tight shrink-0">{TITLES[page]}</h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {page === "dss" && dssHeader && (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 bg-slate-50 border border-slate-200 rounded-md px-3 py-1 text-xs">
+                <span className="text-slate-500">Đang xem</span>
+                <b className="text-slate-900">{routeLabel(dssHeader.route)}</b>
+                <span>
+                  {pct(dssHeader.lateRate)} trễ{" "}
+                  <span className="text-slate-500">
+                    ({int(dssHeader.lateOrders)}/{int(dssHeader.orderRoutes)})
+                  </span>
+                </span>
+                <Status level={dssHeader.level} />
+                {dssHeader.lowSample && (
+                  <Pill t="Mẫu nhỏ" c="bg-slate-200/70 text-slate-700" />
+                )}
+                {dssHeader.owner && (
+                  <span className="hidden xl:inline text-slate-500">
+                    · {dssHeader.owner}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="underline text-teal-800 hover:text-teal-950 font-medium"
+                  onClick={() => {
+                    const el = document.getElementById("dss-route");
+                    if (el) {
+                      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+                      el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+                    }
+                  }}
+                >
+                  Đổi tuyến
+                </button>
+              </div>
+            )}
             <div className="md:hidden flex gap-1">
               {nav.map(([k, , t]) => (
                 <button
                   key={k}
                   className={"btn " + (page === k ? "btn-main" : "")}
-                  onClick={() => {
-                    setDssRoute(null);
-                    setPage(k);
-                  }}
+                  onClick={() => openPage(k)}
                 >
                   {t}
                 </button>
@@ -229,13 +276,16 @@ export default function App() {
             <OlapView sim={sim} />
           </div>
           <div className={page === "dss" ? undefined : "hidden"}>
-            <DssView
-              key={dssRoute || "-"}
-              year={year}
-              setYear={setYear}
-              sim={sim}
-              initRoute={dssRoute}
-            />
+            {dssVisited && (
+              <DssView
+                key={dssRoute || "-"}
+                year={dssYear}
+                setYear={changeDssYear}
+                sim={sim}
+                initRoute={dssRoute}
+                onRouteContext={setDssHeader}
+              />
+            )}
           </div>
         </div>
       </main>

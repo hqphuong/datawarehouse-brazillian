@@ -36,7 +36,7 @@ export const Badge = ({ n }) => (
 export const Block = ({ id, aside, children }) => {
   const [, n, title] = META[id];
   return (
-    <section id={"dss-" + id} className="panel p-4 scroll-mt-28" aria-labelledby={"h-" + id}>
+    <section id={"dss-" + id} className="panel p-4 scroll-mt-16" aria-labelledby={"h-" + id}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex gap-3 min-w-0 items-center">
           <Badge n={n} />
@@ -84,9 +84,10 @@ export function SignedBar({ v, max, color }) {
 }
 
 export const TIPS = {
-  ci: "Khoảng tin cậy 95% do API tính (Wilson). Tuyến không gắn cờ không có khoảng tin cậy trong /routes.",
-  net: "Ròng = đơn chuyển sang đúng hạn trừ đơn trễ mới phát sinh.",
-  review: "Tỷ lệ đơn có review ≤ 2 sao (API: bad_review_rate).",
+  ci: "Rê chuột lên từng ô Tỷ lệ trễ để xem khoảng tin cậy 95% (Wilson) của các tuyến bị gắn cờ.",
+  currentPromise: "Trung vị ngày giao dự kiến hiện tại của tuyến (ngày).",
+  net: "Ròng = đơn chuyển sang đúng hạn trừ đơn trễ mới phát sinh. Xanh (+): giảm trễ ròng; Đỏ (−): tăng trễ ròng.",
+  review: "Tỷ lệ đơn có đánh giá 1–2 sao.",
 };
 
 /* Tooltip 1 dòng, fixed để không bị vùng cuộn cắt; mở được bằng focus bàn phím. */
@@ -232,14 +233,21 @@ export function BriefList({ rows, done, onRec, onView, busy = false }) {
   );
 }
 
-export function BriefGroup({ title, owner, src, children }) {
+export function BriefGroup({ title, owner, src, onGo, children }) {
   return (
     <section className="panel p-3">
       <div className="flex items-start justify-between gap-2">
         <h3 className="font-semibold text-sm">{title}</h3>
         <button
+          type="button"
           className="text-[11px] text-teal-800 underline shrink-0"
-          onClick={() => document.getElementById("dss-" + src)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          onClick={() =>
+            onGo
+              ? onGo(src)
+              : document
+                  .getElementById("dss-" + src)
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
+          }
         >
           Từ khối {META[src][1]}
         </button>

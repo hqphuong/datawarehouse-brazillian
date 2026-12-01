@@ -241,6 +241,7 @@ def promise_policy(orders):
         "label": "mức phục vụ, không phải khuyến nghị đặt promise",
         "note": "Đổi định nghĩa trễ, không rút ngắn thời gian giao.",
         "rows": records(table),
+        "weight_rows": records(calibration),
         "config": config(),
     }
 
@@ -259,6 +260,78 @@ def sellers(orders):
         "note": "Liên hệ mô tả, không phải kết luận nhân quả.",
         "config": config(),
     }
+
+
+@lru_cache(maxsize=16)
+def routes_for_year(year, top: int):
+    return routes(orders_for_year(year), top)
+
+
+@lru_cache(maxsize=16)
+def promise_policy_for_year(year):
+    return promise_policy(orders_for_year(year))
+
+
+@lru_cache(maxsize=16)
+def seller_scorecard_for_year(year):
+    return seller_scorecard(orders_for_year(year))
+
+
+@lru_cache(maxsize=16)
+def sellers_for_year(year):
+    scorecard = seller_scorecard_for_year(year)
+    return {
+        "summary": scorecard.attrs,
+        "rows": records(scorecard),
+        "note": "Liên hệ mô tả, không phải kết luận nhân quả.",
+        "config": config(),
+    }
+
+
+@lru_cache(maxsize=16)
+def portfolio_for_year(year):
+    scorecard = seller_scorecard_for_year(year)
+    result = M.seller_portfolio(
+        orders_for_year(year),
+        min_orders=brief_parameters()["seller_min_orders"],
+        top=10,
+        scorecard=scorecard,
+    )
+    coverage = M.sellers_covering_late_share(scorecard, target=0.5)
+    return {
+        "summary": result["summary"],
+        "segments": records(result["segments"]),
+        "top_sellers": records(result["top_sellers"]),
+        "coverage_50_percent": coverage,
+        "note": "Liên hệ mô tả, không phải kết luận nhân quả.",
+        "config": config(),
+    }
+
+
+def available_years() -> list[int]:
+    """Danh sách năm có trong dữ liệu (mới nhất trước)."""
+    return sorted({int(p // 100) for p in O["period"].dropna().unique()}, reverse=True)
+
+
+def warm_all_years() -> None:
+    """Tính sẵn cache cho ``all`` và từng năm (2018, 2017, ...) trong nền.
+
+    Mỗi năm tự cô lập lỗi để một năm quá ít đơn (ví dụ 2016) không chặn
+    các năm còn lại.
+    """
+    for year in ["all", *available_years()]:
+        for fn in (
+            lambda y=year: attribution_bundle(y, 0.5),
+            lambda y=year: routes_for_year(y, 1000),
+            lambda y=year: promise_policy_for_year(y),
+            lambda y=year: sellers_for_year(y),
+            lambda y=year: portfolio_for_year(y),
+            lambda y=year: brief_for_year(y),
+        ):
+            try:
+                fn()
+            except Exception:  # pragma: no cover - warm-up nền không được làm sập app
+                pass
 
 
 def portfolio(orders):

@@ -7,6 +7,7 @@ user values are always bound parameters.
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 from . import db
@@ -746,10 +747,122 @@ FACT_DELIVERY_SLA_COLUMNS = (
 )
 
 
-def ensure_order_route_view() -> None:
+_ORDER_ROUTE_VIEW_READY = False
+
+
+def ensure_order_route_view(force: bool = False) -> None:
     """Tạo/cập nhật view nếu chưa có; DDL là nguồn duy nhất của grain DSS."""
+    global _ORDER_ROUTE_VIEW_READY
+    if _ORDER_ROUTE_VIEW_READY and not force:
+        return
     sql = (ROOT / "sql" / "create_order_route_view.sql").read_text(encoding="utf-8")
     db.execute(sql)
+    _ORDER_ROUTE_VIEW_READY = True
+
+
+def _copy_query_csv_bytes(sql: str, params: dict | None = None) -> bytes:
+    """Xuất CSV trực tiếp bằng PostgreSQL COPY TO STDOUT (nhanh hơn nhiều lần Python dict)."""
+    buf = io.BytesIO()
+    with db.connection() as conn, conn.cursor() as cur:
+        rendered = cur.mogrify(sql, params or {}).decode("utf-8").strip().rstrip(";")
+        cur.copy_expert(
+            f"COPY ({rendered}) TO STDOUT WITH (FORMAT CSV, HEADER TRUE)",
+            buf,
+        )
+    return buf.getvalue()
+
+
+def export_order_routes_csv(year: str = "all") -> bytes:
+    """Xuất order_route trực tiếp dạng CSV UTF-8 bằng PostgreSQL COPY."""
+    ensure_order_route_view()
+    where = "" if year == "all" else "WHERE year = %(year)s"
+    params = {} if year == "all" else {"year": int(year)}
+    sql = f"""
+        SELECT
+            order_id,
+            order_date,
+            seller_state,
+            customer_state,
+            route,
+            year,
+            quarter,
+            month,
+            approval_days,
+            prep_days,
+            transit_days,
+            delay_days,
+            total_lead_days,
+            promise_days,
+            CASE WHEN is_late IS TRUE THEN 'true' WHEN is_late IS FALSE THEN 'false' END AS is_late,
+            payment_type,
+            review_score
+        FROM v_order_route
+        {where}
+        ORDER BY order_id, seller_state, customer_state
+    """
+    return _copy_query_csv_bytes(sql, params)
+
+
+def export_fact_delivery_sla_csv(year: str = "all") -> bytes:
+    """Xuất fact_delivery_sla trực tiếp dạng CSV UTF-8 bằng PostgreSQL COPY."""
+    join_time = "" if year == "all" else "JOIN dim_time t ON f.time_id = t.time_id"
+    where = "" if year == "all" else "WHERE t.year = %(year)s"
+    params = {} if year == "all" else {"year": int(year)}
+    sql = f"""
+        SELECT
+            f.order_id,
+            f.order_item_id,
+            f.product_id,
+            f.seller_id,
+            f.customer_location_id,
+            f.seller_location_id,
+            f.time_id,
+            f.payment_type,
+            f.price,
+            f.freight_value,
+            f.shipping_limit_date,
+            f.approval_time_days,
+            f.seller_prep_time_days,
+            f.carrier_transit_time_days,
+            f.delay_days,
+            f.total_lead_days,
+            f.promise_days,
+            f.distance_km,
+            f.review_score,
+            CASE
+                WHEN f.has_logistics_complaint IS TRUE THEN 'true'
+                WHEN f.has_logistics_complaint IS FALSE THEN 'false'
+            END AS has_logistics_complaint,
+            CASE
+                WHEN f.delay_days > 0 THEN 'true'
+                WHEN f.delay_days IS NOT NULL THEN 'false'
+            END AS is_late
+        FROM fact_delivery_sla f
+        {join_time}
+        {where}
+        ORDER BY f.order_id, f.order_item_id
+    """
+    return _copy_query_csv_bytes(sql, params)
+
+
+def export_dim_time_csv() -> bytes:
+    sql = f"SELECT {', '.join(DIM_TIME_COLUMNS)} FROM dim_time ORDER BY time_id"
+    return _copy_query_csv_bytes(sql)
+
+
+def export_dim_location_csv() -> bytes:
+    sql = f"SELECT {', '.join(DIM_LOCATION_COLUMNS)} FROM dim_location ORDER BY location_id"
+    return _copy_query_csv_bytes(sql)
+
+
+def export_dim_product_csv() -> bytes:
+    sql = f"SELECT {', '.join(DIM_PRODUCT_COLUMNS)} FROM dim_product ORDER BY product_id"
+    return _copy_query_csv_bytes(sql)
+
+
+def export_dim_seller_csv() -> bytes:
+    sql = f"SELECT {', '.join(DIM_SELLER_COLUMNS)} FROM dim_seller ORDER BY seller_id"
+    return _copy_query_csv_bytes(sql)
 
 
 def fetch_order_routes(year: str = "all") -> list[dict]:
