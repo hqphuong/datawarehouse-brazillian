@@ -144,16 +144,33 @@ function ExportMenu({ year }) {
               role="menuitem"
               className="w-full text-left px-2.5 py-2 rounded bg-teal-50 hover:bg-teal-100 text-teal-950"
               onClick={() =>
+                runExport("pbix", "/powerbi-report.pbix", {
+                  fallbackFilename: "olist_powerbi.pbix",
+                })
+              }
+            >
+              <div className="font-semibold">
+                Báo cáo Power BI (.pbix) — Mở ngay có sẵn dữ liệu
+              </div>
+              <div className="text-[11px] text-teal-800">
+                Mở tức thì trong vài giây, đủ 6 bảng, DAX &amp; biểu đồ (xem offline được)
+              </div>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full text-left px-2.5 py-2 mt-1 rounded hover:bg-slate-50"
+              onClick={() =>
                 runExport("pbit", "/powerbi-template.pbit", {
                   fallbackFilename: "olist_powerbi.pbit",
                 })
               }
             >
-              <div className="font-semibold">
-                Mẫu Power BI (.pbit) — Mở 1 lần đủ bảng &amp; biểu đồ
+              <div className="font-medium text-slate-900">
+                Mẫu Power BI (.pbit) — Kéo dữ liệu mới từ API
               </div>
-              <div className="text-[11px] text-teal-800">
-                Bấm đúp để Power BI tự nạp dữ liệu, quan hệ, DAX và biểu đồ mẫu
+              <div className="text-[11px] text-slate-500">
+                File nhẹ 15 KB, cho phép chọn năm khi mở (cần backend đang chạy)
               </div>
             </button>
             <button

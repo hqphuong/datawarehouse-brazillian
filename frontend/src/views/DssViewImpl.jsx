@@ -672,13 +672,13 @@ export default function DssView({ year, setYear, sim, initRoute }) {
               </div>
               <div className="mt-3 bg-slate-50 rounded p-3 text-sm space-y-1">
                 <div>
-                  Giai đoạn nghẽn do API xác định: <b>{STAGE_NAMES[sc.bottleneck] || sc.bottleneck}</b>
+                  Giai đoạn nghẽn được xác định: <b>{STAGE_NAMES[sc.bottleneck] || sc.bottleneck}</b>
                   {cur.rootCause?.owner ? <> · phụ trách <b>{cur.rootCause.owner}</b></> : null}
                   {!sc.hasBottleneck && <span className="text-slate-500"> (không có giai đoạn vượt mức trung bình)</span>}
                 </div>
                 {sc.series.length > 0 && (
                   <div className="text-[11px] text-slate-500">
-                    Độ nhạy do API trả: cắt giai đoạn nghẽn 0–{seriesMax} ngày, tỷ lệ trễ {pct(sc.series[0].projected)} → {pct(sc.series[sc.series.length - 1].projected)}.
+                    Độ nhạy: cắt giai đoạn nghẽn 0–{seriesMax} ngày, tỷ lệ trễ {pct(sc.series[0].projected)} → {pct(sc.series[sc.series.length - 1].projected)}.
                   </div>
                 )}
                 {anyCut && (
