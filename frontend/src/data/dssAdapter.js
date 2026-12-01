@@ -229,8 +229,25 @@ export const mapPolicyRows = (payload = {}) =>
   (payload?.rows || []).map((row) => ({
     route: row.route,
     serviceLevel: finite(row.service_level),
+    currentPromiseDays:
+      row.current_promise_days == null ? null : finite(row.current_promise_days),
     neededDays: finite(row.needed_days),
     lateRate: finite(row.late_rate),
+    avoidable: finite(row.avoidable_orders),
+    newLate: finite(row.new_late_orders),
+    net: finite(row.net_avoided_orders),
+  }));
+
+export const mapWeightPolicyRows = (payload = {}) =>
+  (payload?.weight_rows || []).map((row) => ({
+    route: row.route,
+    weightBand: row.weight_band || "",
+    orders: finite(row.n_orders),
+    lateOrders: finite(row.late_orders),
+    currentPromiseDays:
+      row.median_promise_days == null ? null : finite(row.median_promise_days),
+    neededDays: finite(row.needed_days),
+    label: row.label || "ok",
     avoidable: finite(row.avoidable_orders),
     newLate: finite(row.new_late_orders),
     net: finite(row.net_avoided_orders),

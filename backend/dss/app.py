@@ -11,11 +11,11 @@ from werkzeug.exceptions import MethodNotAllowed
 from . import service as S
 from .api import bp
 from .auth_api import bp as auth_bp
-from .bi_api import bp as bi_bp
+from .bi_api import bp as bi_bp, warm_dashboard_cache
 from .config import load_config
 from .export_api import bp as export_bp
 from .json_provider import DssJSONProvider
-from .olap_api import bp as olap_bp
+from .olap_api import bp as olap_bp, warm_olap_metadata
 
 DJANGO_404 = (
     "\n<!doctype html>\n<html lang=\"en\">\n<head>\n"
@@ -56,12 +56,21 @@ RESOURCE_METHODS = {
 
 
 def _warm_brief() -> None:
-    """Tính sẵn Decision Brief của năm mặc định trong nền.
+    """Tính sẵn cache Dashboard trước (rất nhanh ~1s), rồi mới warm DSS trong nền.
 
-    Chỉ là tối ưu thời gian chờ; lỗi được bỏ qua để app vẫn phục vụ bình thường.
+    Thứ tự này đảm bảo ngay khi vừa mở app, đổi năm trên BI Dashboard phản hồi
+    tức thì mà không bị chờ sau các phép bootstrap nặng của DSS.
     """
     try:
-        S.brief_for_year("all")
+        years = S.available_years()
+        warm_olap_metadata()
+        warm_dashboard_cache(years)
+        for y in ["all", *years]:
+            try:
+                S.attribution_bundle(y, 0.5)
+            except Exception:  # pragma: no cover
+                pass
+        S.warm_all_years()
     except Exception:  # pragma: no cover - warm-up không được chặn request
         pass
 

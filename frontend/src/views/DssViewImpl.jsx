@@ -15,12 +15,12 @@ import {
 import {
   detailOf,
   mapAttributionRow,
-  mapPolicyRows,
   mapPortfolio,
   mapPromise,
   mapRouteRows,
   mapScenario,
   mapSellerRows,
+  mapWeightPolicyRows,
   routeLabel,
   sellerIdentity,
 } from "../data/dssAdapter.js";
@@ -59,6 +59,34 @@ const STAGE_NAMES = {
   prep: "Người bán chuẩn bị",
   transit: "Vận chuyển",
 };
+const PAYMENT_NAMES = {
+  credit_card: "Thẻ tín dụng",
+  boleto: "Phiếu thanh toán (Boleto)",
+  voucher: "Voucher",
+  debit_card: "Thẻ ghi nợ",
+};
+const STATUS_LABELS = {
+  "ước lượng ổn định (CI hẹp)": "Ước lượng ổn định",
+  "chưa đủ bằng chứng": "Chưa đủ bằng chứng",
+  "tác động âm": "Tác động âm",
+};
+const WEIGHT_NAMES = {
+  Q1: "Hàng nhẹ",
+  Q2: "Hàng vừa nhẹ",
+  Q3: "Hàng vừa nặng",
+  Q4: "Hàng nặng",
+};
+const weightLabel = (band) => WEIGHT_NAMES[band] || `Nhóm ${band}`;
+const recordTargetLabel = (raw) => {
+  const s = String(raw || "");
+  if (s.includes("|")) {
+    const [r, band] = s.split("|");
+    return `${routeLabel(r)} · ${weightLabel(band)}`;
+  }
+  if (PAYMENT_NAMES[s]) return PAYMENT_NAMES[s];
+  return routeLabel(s);
+};
+const fmtGmv = (v) => (v == null || !Number.isFinite(Number(v)) ? "" : `R$ ${int(Math.round(Number(v)))}`);
 const pctSigned = (v) => (v == null ? "—" : (v > 0 ? "+" : "") + num(v * 100, 1) + "%");
 const fmtTime = (s) => {
   try {
@@ -68,7 +96,7 @@ const fmtTime = (s) => {
   }
 };
 
-export default function DssView({ year, setYear, sim, initRoute }) {
+export default function DssView({ year, setYear, sim, initRoute, onRouteContext }) {
   const [sort, setSort] = useState("rate");
   const [sel, setSel] = useState(initRoute ? String(initRoute).replace("→", "->") : null);
   const [from, setFrom] = useState("");
@@ -79,6 +107,9 @@ export default function DssView({ year, setYear, sim, initRoute }) {
   const [target, setTarget] = useState(0.05);
   const [policyScope, setPolicyScope] = useState("route");
   const [tab, setTab] = useState(null);
+  const [selSeller, setSelSeller] = useState(null);
+  const [flashKey, setFlashKey] = useState(null);
+  const flashTimer = useRef(null);
   const [openSupport, setOpenSupport] = useState(false);
   const [toast, setToast] = useState(null);
   const [posting, setPosting] = useState(false);
@@ -87,6 +118,11 @@ export default function DssView({ year, setYear, sim, initRoute }) {
   const brief = useData((signal) => getDssBrief(year, signal), [year], sim);
   const routesApi = useData((signal) => getDssRoutes(year, 1000, signal), [year], sim);
   const attrApi = useData((signal) => getDssAttribution(year, q, signal), [year, q], sim);
+  const [attrCache, setAttrCache] = useState({ year: null, data: null });
+  if (attrApi.data && (attrCache.data !== attrApi.data || attrCache.year !== year)) {
+    setAttrCache({ year, data: attrApi.data });
+  }
+  const attrData = attrApi.data || (attrCache.year === year ? attrCache.data : null);
   const policyApi = useData((signal) => getDssPromisePolicy(year, signal), [year], sim);
   const sellersApi = useData((signal) => getDssSellers(year, signal), [year], sim);
   const portfolioApi = useData((signal) => getDssPortfolio(year, signal), [year], sim);
@@ -94,7 +130,7 @@ export default function DssView({ year, setYear, sim, initRoute }) {
 
   const flagged = routesApi.data || [];
   const params = brief.data?.parameters;
-  const routeRows = params ? mapRouteRows(attrApi.data, flagged, params.min_orders) : [];
+  const routeRows = params ? mapRouteRows(attrData, flagged, params.min_orders) : [];
   const cur = routeRows.find((r) => r.route === sel) || routeRows[0] || null;
 
   const scenarioApi = useData(
@@ -108,6 +144,41 @@ export default function DssView({ year, setYear, sim, initRoute }) {
     sim,
   );
 
+  const curRoute = cur?.route ?? null;
+  const curLateRate = cur?.lateRate ?? null;
+  const curLateOrders = cur?.lateOrders ?? null;
+  const curOrderRoutes = cur?.orderRoutes ?? null;
+  const curLevel = cur?.level ?? null;
+  const curLowSample = !!cur?.lowSample;
+  const curOwner = cur?.rootCause?.owner ?? null;
+
+  useEffect(() => {
+    if (!onRouteContext) return undefined;
+    if (!curRoute) {
+      onRouteContext(null);
+      return undefined;
+    }
+    onRouteContext({
+      route: curRoute,
+      lateRate: curLateRate,
+      lateOrders: curLateOrders,
+      orderRoutes: curOrderRoutes,
+      level: curLevel,
+      lowSample: curLowSample,
+      owner: curOwner,
+    });
+    return () => onRouteContext(null);
+  }, [
+    onRouteContext,
+    curRoute,
+    curLateRate,
+    curLateOrders,
+    curOrderRoutes,
+    curLevel,
+    curLowSample,
+    curOwner,
+  ]);
+
   const firstYear = useRef(true);
   useEffect(() => {
     if (firstYear.current) {
@@ -115,6 +186,7 @@ export default function DssView({ year, setYear, sim, initRoute }) {
       return;
     }
     setSel(null);
+    setSelSeller(null);
     setFrom("");
     setTo("");
     setShowAll(false);
@@ -160,7 +232,7 @@ export default function DssView({ year, setYear, sim, initRoute }) {
       setToast(
         status === "done"
           ? "Đã đánh dấu đã xử lý (theo dõi thủ công)."
-          : "Đã hoàn tác; mục trở lại Decision Brief.",
+          : "Đã hoàn tác; mục đã trở lại Tổng hợp hành động.",
       );
     } catch (e) {
       setToast("Không cập nhật được: " + (e?.message || "lỗi kết nối"));
@@ -173,11 +245,17 @@ export default function DssView({ year, setYear, sim, initRoute }) {
   ).length;
   const shownRecords = records.filter((l) =>
     logFilter === "all"
-      ? true
+      ? l.status !== "cancelled"
       : logFilter === "done"
         ? l.status === "done"
         : l.status === "recorded",
   );
+  const flash = (key) => {
+    setFlashKey(key);
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    flashTimer.current = setTimeout(() => setFlashKey(null), 1800);
+  };
+  useEffect(() => () => { if (flashTimer.current) clearTimeout(flashTimer.current); }, []);
   const jump = (id) => {
     const el = document.getElementById("dss-" + id);
     if (el) {
@@ -185,75 +263,122 @@ export default function DssView({ year, setYear, sim, initRoute }) {
       el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
     }
   };
+  const jumpRow = (attr, value, fallbackBlockId) => {
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    const behavior = reduced ? "auto" : "smooth";
+    const els = Array.from(document.querySelectorAll(`[${attr}]`));
+    const targetEl = els.find((el) => el.getAttribute(attr) === value && el.offsetParent !== null);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior, block: "center" });
+    } else if (fallbackBlockId) {
+      jump(fallbackBlockId);
+    }
+  };
   const go = (id) => {
     if (id === "promise" || id === "seller") {
       setOpenSupport(true);
-      requestAnimationFrame(() => jump(id));
+      requestAnimationFrame(() => requestAnimationFrame(() => jump(id)));
     } else {
       jump(id);
     }
   };
   const onView = (v) => {
     if (v.type === "route") {
-      setSel(v.route);
-      jump("attr");
-    } else {
-      go(v.grp);
+      if (v.route) {
+        setFrom("");
+        setTo("");
+        setSel(v.route);
+        setShowAll(true);
+        flash("route:" + v.route);
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => jumpRow("data-route", v.route, "route")),
+        );
+      } else {
+        jump("route");
+      }
+      return;
     }
+    if (v.type === "promise") {
+      if (v.route) setSel(v.route);
+      setPolicyScope("route");
+      setOpenSupport(true);
+      if (v.route && v.weightBand) {
+        const cellKey = `${v.route}|${v.weightBand}`;
+        flash("weight:" + cellKey);
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            jumpRow("data-weight-cell", cellKey, "promise"),
+          ),
+        );
+      } else {
+        requestAnimationFrame(() => requestAnimationFrame(() => jump("promise")));
+      }
+      return;
+    }
+    if (v.type === "seller") {
+      setTab("ưu tiên");
+      if (v.sellerId) {
+        setSelSeller(v.sellerId);
+        flash("seller:" + v.sellerId);
+      }
+      setOpenSupport(true);
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          v.sellerId
+            ? jumpRow("data-seller", v.sellerId, "seller")
+            : jump("seller"),
+        ),
+      );
+      return;
+    }
+    go(v.grp);
   };
 
-  const frame = (curRow, body) => (
+  const frame = (body) => (
     <div className="space-y-4">
       <div className="panel px-4 py-2.5 flex flex-wrap items-center justify-end gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <YearSel year={year} setYear={setYear} />
-          <Pop label="Cách đọc số liệu" w="w-[480px] max-h-[70vh] overflow-y-auto">
-            <div className="text-sm text-slate-700 space-y-4">
+          <Pop label="Cách đọc số liệu" w="w-[500px] max-h-[72vh] overflow-y-auto">
+            <div className="text-xs text-slate-700 space-y-3.5 leading-relaxed">
               <div>
-                <h3 className="font-semibold">Số liệu đếm gì?</h3>
-                <ul className="list-disc pl-5 space-y-1.5 mt-1.5">
-                  <li>Mỗi con số tính theo <b>đơn-tuyến</b>: một đơn hàng đi trên một tuyến (từ bang người bán đến bang khách). Đơn đi qua nhiều tuyến thì tính nhiều lần.</li>
-                  <li>Đơn <b>trễ</b> là đơn giao sau ngày dự kiến.</li>
+                <h3 className="text-sm font-semibold text-slate-900">1. Nhìn nhanh các nhãn cảnh báo</h3>
+                <ul className="space-y-1.5 mt-1.5">
+                  <li className="flex items-start gap-2">
+                    <Status level="red" />
+                    <span><b>Ưu tiên xử lý ngay:</b> tỷ lệ giao trễ cao gấp 2 lần mức trung bình toàn sàn trở lên.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Status level="yellow" />
+                    <span><b>Cần theo dõi sát:</b> tỷ lệ giao trễ cao gấp 1,5 lần mức trung bình trở lên.</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <Pill t="Mẫu nhỏ" c="bg-slate-100 text-slate-700" />
+                    <span><b>Còn ít đơn (&lt; 200 đơn):</b> tỷ lệ dễ nhảy lên xuống khi có thêm vài đơn mới, nên theo dõi thêm trước khi đầu tư lớn.</span>
+                  </li>
+                </ul>
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  Mẹo: rê chuột lên từng ô <b>Tỷ lệ trễ</b> để xem biên độ dao động ước tính — biên độ càng hẹp thì con số càng đáng tin cậy.
+                </p>
+              </div>
+              <div className="border-t border-slate-100 pt-2.5">
+                <h3 className="text-sm font-semibold text-slate-900">2. Hiểu nhanh các chỉ số trong 6 khối</h3>
+                <ul className="list-disc pl-4 space-y-1.5 mt-1.5">
+                  <li><b>Đơn-tuyến:</b> tính theo từng cặp <i>(đơn hàng × tuyến từ bang người bán đến bang khách)</i>. Giao sau ngày hẹn là <b>trễ</b>.</li>
+                  <li><b>Giai đoạn nghẽn (Khối 2):</b> thanh kéo về <b>bên phải (+)</b> là khâu đang chậm hơn mặt bằng chung; kéo về <b>bên trái (−)</b> là khâu đó đang làm nhanh hơn chuẩn.</li>
+                  <li><b>Mức rút ngắn (Khối 3):</b> ước tính số đơn kịp giao đúng hạn nếu rút ngắn thời gian xử lý — dùng để tham khảo trước khi lên kế hoạch.</li>
+                  <li><b>Ngày cam kết (Khối 4):</b> kéo dài ngày hẹn giúp giảm tỷ lệ trễ hẹn nhưng <b>không làm hàng đi nhanh hơn</b>. Cột <b>Chênh ròng</b> màu <b className="text-teal-700">xanh (+)</b> là giảm trễ ròng, màu <b className="text-red-700">đỏ (−)</b> là hẹn quá gấp làm tăng đơn trễ.</li>
+                  <li><b>Người bán “Cần thêm dữ liệu” (Khối 5):</b> người bán mới có dưới 30 đơn nên chưa đủ cơ sở để đánh giá tốt hay xấu.</li>
                 </ul>
               </div>
-              <div>
-                <h3 className="font-semibold">Mức độ chắc chắn</h3>
-                <ul className="list-disc pl-5 space-y-1.5 mt-1.5">
-                  <li><b>Khoảng tin cậy 95%</b>: khoảng mà tỷ lệ thật nhiều khả năng nằm trong đó. Khoảng càng rộng thì càng kém chắc. Nếu khoảng chứa 0, kết luận là "chưa đủ bằng chứng".</li>
-                  <li><b>Mẫu nhỏ</b>: tuyến dưới 200 đơn, con số có thể dao động nhiều.</li>
-                  <li><b>Chưa chắc chắn</b>: ngay cả cận dưới của khoảng cũng chưa vượt ngưỡng cảnh báo.</li>
-                </ul>
+              <div className="border-t border-slate-100 pt-2.5 bg-slate-50 -mx-3 -mb-3 px-3 py-2.5 rounded-b text-[11px] text-slate-600 space-y-1">
+                <p><b>Lưu ý 1:</b> Không cộng dồn số đơn tránh được giữa các nhóm trong <i>Tổng hợp hành động</i>, vì cùng một đơn trễ có thể nằm ở cả nhóm Tuyến lẫn nhóm Người bán.</p>
+                <p><b>Lưu ý 2:</b> Bấm <b>Ghi nhận khuyến nghị</b> chỉ lưu vào danh sách <i>Đã ghi nhận</i> ở góc dưới phải để theo dõi công việc, hệ thống không tự thay đổi vận hành thật.</p>
               </div>
-              <div>
-                <h3 className="font-semibold">Hiểu đúng kết quả</h3>
-                <ul className="list-disc pl-5 space-y-1.5 mt-1.5">
-                  <li><b>Tỷ trọng giai đoạn</b> cho biết giai đoạn nào chiếm nhiều phần trễ, không khẳng định đó là nguyên nhân. Số âm nghĩa là giai đoạn đó nhanh hơn mức chuẩn.</li>
-                  <li><b>"Tránh được"</b> là ước tính từ mô phỏng, giả định rút 1 ngày thì đơn đến sớm 1 ngày. Đây không phải kết quả thực tế.</li>
-                  <li><b>Đổi ngày cam kết</b> chỉ đổi cách tính "trễ", không làm hàng giao nhanh hơn.</li>
-                  <li><b>Không cộng số giữa các nhóm</b> trong Tổng hợp hành động, vì các nhóm cùng chạm vào những đơn trễ giống nhau.</li>
-                  <li><b>Người bán và điểm đánh giá</b> chỉ cho thấy mối liên hệ, chưa điều chỉnh theo tuyến.</li>
-                </ul>
-              </div>
-              <p className="border-t border-slate-200 pt-3">
-                <b>Ghi nhận khuyến nghị:</b> lưu mục đó vào danh sách "Đã ghi nhận" để theo dõi; hệ thống không tự thực hiện hành động.
-              </p>
             </div>
           </Pop>
         </div>
       </div>
-      {curRow && (
-        <div className="sticky top-14 z-20 panel bg-slate-50 px-4 py-1.5 text-xs flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-slate-500">Đang xem tuyến</span>
-          <b className="text-sm">{routeLabel(curRow.route)}</b>
-          <span>
-            {pct(curRow.lateRate)} trễ <span className="text-slate-500">({int(curRow.lateOrders)}/{int(curRow.orderRoutes)} đơn-tuyến)</span>
-          </span>
-          <Status level={curRow.level} />
-          {curRow.lowSample && <Pill t="Mẫu nhỏ" c="bg-slate-100 text-slate-700" />}
-          {curRow.rootCause?.owner && <span className="text-slate-500">Phụ trách giai đoạn: {curRow.rootCause.owner}</span>}
-          <button className="underline text-teal-800" onClick={() => jump("route")}>Đổi tuyến</button>
-        </div>
-      )}
       {body}
       <div className="fixed bottom-16 right-4 z-40">
         <Pop
@@ -284,14 +409,14 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                 const cancelled = l.status === "cancelled";
                 return (
                   <li key={l.id} className="border-t border-slate-100 py-1.5 first:border-0">
-                    <span className="text-slate-500">{fmtTime(l.created_at)}</span> · {l.action}: <b>{routeLabel(l.route)}</b>
+                    <span className="text-slate-500">{fmtTime(l.created_at)}</span> · {l.action === "recommendation" ? "Khuyến nghị" : l.action}: <b>{recordTargetLabel(l.route)}</b>
                     {l.level && <> · <Status level={l.level} /></>}
                     <div className="text-slate-600">{detailOf(l)}</div>
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       {done ? (
                         <span className="text-[11px] text-teal-800">Đã xử lý · {fmtTime(l.updated_at)}</span>
                       ) : cancelled ? (
-                        <span className="text-[11px] text-slate-500">Đã hủy · trở lại Brief</span>
+                        <span className="text-[11px] text-slate-500">Đã hủy · trả lại Tổng hợp hành động</span>
                       ) : (
                         <span className="text-[11px] text-amber-800">Chờ xử lý</span>
                       )}
@@ -331,22 +456,22 @@ export default function DssView({ year, setYear, sim, initRoute }) {
     </div>
   );
 
-  if (brief.error) return frame(null, <Errored msg={brief.error} retry={brief.retry} />);
+  if (brief.error) return frame(<Errored msg={brief.error} retry={brief.retry} />);
   if (brief.loading || !brief.data) {
-    return frame(null, <><Skeleton h={260} /><Skeleton h={260} /></>);
+    return frame(<><Skeleton h={260} /><Skeleton h={260} /></>);
   }
   const cfg = brief.data.config;
   if (!cfg || !params) {
-    return frame(null, <Errored msg="Thiếu config/parameters trong /brief" retry={brief.retry} />);
+    return frame(<Errored msg="Thiếu config/parameters trong /brief" retry={brief.retry} />);
   }
-  if (routesApi.error || attrApi.error) {
-    return frame(null, <Errored msg={routesApi.error || attrApi.error} retry={routesApi.error ? routesApi.retry : attrApi.retry} />);
+  if (routesApi.error || (!attrData && attrApi.error)) {
+    return frame(<Errored msg={routesApi.error || attrApi.error} retry={routesApi.error ? routesApi.retry : attrApi.retry} />);
   }
-  if (routesApi.loading || attrApi.loading || !attrApi.data) {
-    return frame(null, <><Skeleton h={260} /><Skeleton h={260} /></>);
+  if (routesApi.loading || !attrData) {
+    return frame(<><Skeleton h={260} /><Skeleton h={260} /></>);
   }
   if (!routeRows.length) {
-    return frame(null, <Empty msg="Chưa có tuyến nào đủ số đơn để phân tích" />);
+    return frame(<Empty msg="Chưa có tuyến nào đủ số đơn để phân tích" />);
   }
 
   const ends = (r) => String(r.route).split("->");
@@ -372,7 +497,7 @@ export default function DssView({ year, setYear, sim, initRoute }) {
   const nYel = flagged.filter((r) => r.level === "amber").length;
   const lowSample = (r) => r.orderRoutes < params.low_sample_threshold;
 
-  const attrRow = cur ? mapAttributionRow(attrApi.data, cur.route) : null;
+  const attrRow = cur ? mapAttributionRow(attrData, cur.route) : null;
   const shares = attrRow && attrRow.lateRate > 0
     ? [
         ["Duyệt thanh toán", attrRow.causeShares.approval, "#94a3b8"],
@@ -392,86 +517,114 @@ export default function DssView({ year, setYear, sim, initRoute }) {
     ? `Kịch bản cắt duyệt ${num(cut.approval)}, chuẩn bị ${num(cut.prep)}, vận chuyển ${num(cut.transit)} ngày → tránh ${int(sc.avoided)} đơn trễ`
     : "";
   const pp = promiseApi.data ? mapPromise(promiseApi.data) : null;
-  const policyRows = mapPolicyRows(policyApi.data);
-  const onRouteRows = policyRows.filter((v) => v.route === cur?.route);
-  const policyShown = policyScope === "route"
-    ? onRouteRows
-    : [...policyRows].sort((a, b) =>
-        Number(b.route === cur?.route) - Number(a.route === cur?.route));
+  const weightPolicyRows = mapWeightPolicyRows(policyApi.data);
+  const weightOrder = { Q1: 1, Q2: 2, Q3: 3, Q4: 4 };
+  const onRouteWeightRows = weightPolicyRows
+    .filter((v) => v.route === cur?.route)
+    .sort((a, b) => (weightOrder[a.weightBand] || 9) - (weightOrder[b.weightBand] || 9));
+  const topWeightRows = [...weightPolicyRows]
+    .sort((a, b) => (b.net - a.net) || (b.avoidable - a.avoidable) || (b.orders - a.orders))
+    .slice(0, 5);
+  const weightShown = policyScope === "top" ? topWeightRows : onRouteWeightRows;
   const sellerRows = mapSellerRows(sellersApi.data);
   const port = portfolioApi.data ? mapPortfolio(portfolioApi.data) : null;
   const segs = port?.segments || [];
   const segNames = segs.map((s) => s.segment);
   const activeTab = tab && segNames.includes(tab) ? tab : segNames[0] || null;
-  const shownSellers = sellerRows
+  const tabSellers = sellerRows
     .filter((s) => s.segment === activeTab)
-    .sort((a, b) => b.lateOrders - a.lateOrders)
-    .slice(0, 10);
+    .sort((a, b) => b.lateOrders - a.lateOrders);
+  const top10Sellers = tabSellers.slice(0, 10);
+  const extraSeller =
+    selSeller && !top10Sellers.some((s) => s.id === selSeller)
+      ? tabSellers.find((s) => s.id === selSeller)
+      : null;
+  const shownSellers = extraSeller ? [extraSeller, ...top10Sellers] : top10Sellers;
+  const routeSet = new Set(routeRows.map((r) => r.route));
 
   const br = brief.data;
   const ownerOf = (rows) =>
     Array.from(new Set((rows || []).map((r) => r.owner).filter(Boolean))).join(" · ") || "—";
   const flagOf = (route) => flagged.find((r) => r.route === route) || {};
-  const briefRoute = (br.route_actions || []).map((a) => ({
-    key: "r|" + a.route,
-    id: a.route,
-    level: flagOf(a.route).level,
-    main: routeLabel(a.route),
-    pill: <Status level={flagOf(a.route).level} />,
-    owner: a.owner,
-    sub: a.action,
-    text: a.action,
-    view: { type: "route", route: a.route },
-  }));
-  const briefPay = (br.payment_actions || []).map((a) => ({
-    key: "p|" + a.payment_type,
-    id: a.payment_type,
-    level: "",
-    main: a.payment_type,
-    pill: <Pill t={a.status} c="bg-teal-50 text-teal-900" wrap />,
-    owner: a.owner,
-    sub: a.action,
-    text: a.action,
-    view: null,
-  }));
+  const briefRoute = (br.route_actions || []).map((a) => {
+    const gmvText = a.gmv ? ` · doanh thu tuyến ~${fmtGmv(a.gmv)}` : "";
+    const friendly = `Nếu rút ngắn cả 3 khâu về mức nhóm tốt, ước tính giảm khoảng ${int(a.avoided_orders)} đơn trễ (dao động ${int(a.avoided_ci_low)}–${int(a.avoided_ci_high)} đơn${gmvText}).`;
+    return {
+      key: "r|" + a.route,
+      id: a.route,
+      level: flagOf(a.route).level,
+      main: routeLabel(a.route),
+      pill: <Status level={flagOf(a.route).level} />,
+      owner: a.owner,
+      sub: friendly,
+      text: friendly,
+      view: { type: "route", route: a.route },
+    };
+  });
+  const briefPay = (br.payment_actions || []).map((a) => {
+    const label = PAYMENT_NAMES[a.payment_type] || a.payment_type;
+    const gmvText = a.gmv ? ` · doanh thu nhóm ~${fmtGmv(a.gmv)}` : "";
+    const friendly = `Nếu đẩy nhanh khâu duyệt thanh toán về mức tốt, ước tính giảm khoảng ${int(a.avoided_orders)} đơn trễ (dao động ${int(a.avoided_ci_low)}–${int(a.avoided_ci_high)} đơn${gmvText}).`;
+    return {
+      key: "p|" + a.payment_type,
+      id: a.payment_type,
+      level: "",
+      main: label,
+      pill: <Pill t={STATUS_LABELS[a.status] || a.status} c="bg-teal-50 text-teal-900" wrap />,
+      owner: a.owner,
+      sub: friendly,
+      text: friendly,
+      view: null,
+    };
+  });
   const briefProm = (br.promise_actions || []).map((a) => {
     const ps = PS[a.label] || PS.ok;
+    const friendly = `Nếu đặt ngày hẹn giao ${int(a.needed_days)} ngày, giảm ròng khoảng ${int(a.net_avoided_orders)} đơn bị tính trễ (phát sinh ${int(a.new_late_orders)} đơn trễ mới). Lưu ý: chỉ đổi ngày hẹn, không làm hàng đi nhanh hơn.`;
     return {
       key: "c|" + a.route + "|" + a.weight_band,
       id: a.route + "|" + a.weight_band,
       level: "",
-      main: routeLabel(a.route) + " × " + a.weight_band,
+      main: `${routeLabel(a.route)} · ${weightLabel(a.weight_band)}`,
       pill: <Pill t={ps[0]} c={ps[1]} />,
       owner: a.owner,
-      sub: a.action,
-      text: a.action,
-      view: { type: "promise", grp: "promise" },
+      sub: friendly,
+      text: friendly,
+      view: { type: "promise", route: a.route, weightBand: a.weight_band, grp: "promise" },
     };
   });
-  const briefSell = (br.seller_actions || []).map((a) => ({
-    key: "s|" + a.seller_id,
-    id: a.seller_id,
-    level: a.level,
-    main: sellerIdentity(a),
-    full: a.seller_id,
-    copy: a.seller_id,
-    pill: <Pill t={a.segment} c={(SG[a.segment] || SG["cần thêm dữ liệu"])[1]} />,
-    owner: a.owner,
-    sub: a.action,
-    text: a.action,
-    view: { type: "seller", grp: "seller" },
-  }));
-  const briefMore = (br.low_sample_actions || []).map((a) => ({
-    key: "m|" + a.route,
-    id: a.route,
-    level: a.level,
-    main: routeLabel(a.route),
-    pill: <Pill t={a.status} c="bg-slate-100 text-slate-700" />,
-    owner: a.owner,
-    sub: a.action,
-    text: a.action,
-    view: { type: "route", route: a.route },
-  }));
+  const briefSell = (br.seller_actions || []).map((a) => {
+    const gmvText = a.gmv ? ` (doanh thu ~${fmtGmv(a.gmv)})` : "";
+    const friendly = `Có ${int(a.late_orders)}/${int(a.orders)} đơn giao trễ (${pct(a.late_rate)}), cao hơn mặt bằng chung khoảng ${int(a.estimated_excess_late_orders)} đơn. Nên rà soát khâu chuẩn bị hàng với người bán này${gmvText}.`;
+    return {
+      key: "s|" + a.seller_id,
+      id: a.seller_id,
+      level: a.level,
+      main: sellerIdentity(a),
+      full: a.seller_id,
+      copy: a.seller_id,
+      pill: <Pill t={(SG[a.segment] || SG["cần thêm dữ liệu"])[0]} c={(SG[a.segment] || SG["cần thêm dữ liệu"])[1]} />,
+      owner: a.owner,
+      sub: friendly,
+      text: friendly,
+      view: { type: "seller", sellerId: a.seller_id, grp: "seller" },
+    };
+  });
+  const briefMore = (br.low_sample_actions || []).map((a) => {
+    const inBlock1 = routeSet.has(a.route);
+    const tail = inBlock1 ? "" : ` (chưa đạt ngưỡng ${int(params.min_orders)} đơn nên chưa hiện ở Khối 1)`;
+    const friendly = `Mới có ${int(a.orders)} đơn (${int(a.late_orders)} đơn trễ · ${pct(a.late_rate)}). Cần theo dõi thêm khoảng ${int(a.needed_orders)} đơn nữa để đủ dữ liệu đánh giá chắc chắn${tail}.`;
+    return {
+      key: "m|" + a.route,
+      id: a.route,
+      level: a.level,
+      main: routeLabel(a.route),
+      pill: <Pill t="Cần thêm dữ liệu" c="bg-slate-100 text-slate-700" />,
+      owner: a.owner,
+      sub: friendly,
+      text: friendly,
+      view: inBlock1 ? { type: "route", route: a.route } : null,
+    };
+  });
   const listProps = {
     done: (r) => isDone(r.id, r.level, r.text),
     onRec: (r) => record({ id: r.id, level: r.level, text: r.text }),
@@ -480,7 +633,6 @@ export default function DssView({ year, setYear, sim, initRoute }) {
   };
 
   return frame(
-    cur,
     <>
       <nav aria-label="Luồng quyết định" className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
         {BLOCKS.map(([id, n, title]) => (
@@ -545,16 +697,29 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                     <th className="py-1 px-2 sticky left-0 z-20 bg-white">Tuyến</th>
                     <th className="text-right px-2">Đơn-tuyến</th>
                     <th className="text-right px-2">Trễ</th>
-                    <th className="text-right px-2">Tỷ lệ trễ</th>
-                    <th className="text-right px-2"><Tip t={TIPS.ci}>Khoảng tin cậy</Tip></th>
+                    <th className="text-right px-2"><Tip t={TIPS.ci}>Tỷ lệ trễ</Tip></th>
                     <th className="px-2">Trạng thái</th>
                   </tr>
                 </thead>
                 <tbody>
                   {shownRows.map((r) => {
                     const on = r.route === cur.route;
+                    const ciText =
+                      r.ciLow == null
+                        ? null
+                        : `Khoảng tin cậy 95% (Wilson): ${pct(r.ciLow)} – ${pct(r.ciHigh)}`;
+                    const isFlash = flashKey === "route:" + r.route;
                     return (
-                      <tr key={r.route} onClick={() => setSel(r.route)} className={"border-t border-slate-100 cursor-pointer " + (on ? "bg-teal-50" : "bg-white hover:bg-slate-50")}>
+                      <tr
+                        key={r.route}
+                        data-route={r.route}
+                        onClick={() => setSel(r.route)}
+                        className={
+                          "border-t border-slate-100 cursor-pointer " +
+                          (on ? "bg-teal-50" : "bg-white hover:bg-slate-50") +
+                          (isFlash ? " ring-2 ring-inset ring-teal-500" : "")
+                        }
+                      >
                         <td className={"py-1.5 px-2 font-medium sticky left-0 bg-inherit border-l-4 " + (on ? "border-teal-600" : "border-transparent")}>
                           <button className="text-left" aria-pressed={on}>
                             {routeLabel(r.route)}{on && <span className="ml-2 text-[11px] font-normal text-teal-800">● đang xem</span>}
@@ -562,8 +727,9 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                         </td>
                         <td className="text-right px-2">{int(r.orderRoutes)}</td>
                         <td className="text-right px-2">{int(r.lateOrders)}</td>
-                        <td className="text-right px-2 font-semibold">{pct(r.lateRate)}</td>
-                        <td className="text-right px-2 text-slate-600">{r.ciLow == null ? "—" : pct(r.ciLow) + " – " + pct(r.ciHigh)}</td>
+                        <td className="text-right px-2 font-semibold">
+                          {ciText ? <Tip t={ciText}>{pct(r.lateRate)}</Tip> : pct(r.lateRate)}
+                        </td>
                         <td className="px-2">
                           <Status level={r.level} />
                           {lowSample(r) && <> <Pill t="Mẫu nhỏ" c="bg-slate-100 text-slate-700" /></>}
@@ -577,9 +743,18 @@ export default function DssView({ year, setYear, sim, initRoute }) {
             <ul className="md:hidden space-y-2 max-h-[32rem] overflow-y-auto">
               {shownRows.map((r) => {
                 const on = r.route === cur.route;
+                const isFlash = flashKey === "route:" + r.route;
                 return (
-                  <li key={r.route}>
-                    <button aria-pressed={on} onClick={() => setSel(r.route)} className={"w-full text-left panel p-3 " + (on ? "border-teal-600 bg-teal-50" : "")}>
+                  <li key={r.route} data-route={r.route}>
+                    <button
+                      aria-pressed={on}
+                      onClick={() => setSel(r.route)}
+                      className={
+                        "w-full text-left panel p-3 " +
+                        (on ? "border-teal-600 bg-teal-50" : "") +
+                        (isFlash ? " ring-2 ring-teal-500" : "")
+                      }
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <b>{routeLabel(r.route)}{on && <span className="ml-2 text-[11px] font-normal text-teal-800">● đang xem</span>}</b>
                         <span className="flex gap-1">
@@ -587,8 +762,12 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                           {lowSample(r) && <Pill t="Mẫu nhỏ" c="bg-slate-100 text-slate-700" />}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-600 mt-1">{int(r.orderRoutes)} đơn-tuyến · {int(r.lateOrders)} trễ · <b>{pct(r.lateRate)}</b></div>
-                      <div className="text-[11px] text-slate-500">Khoảng tin cậy {r.ciLow == null ? "—" : pct(r.ciLow) + " – " + pct(r.ciHigh)}</div>
+                      <div className="text-xs text-slate-600 mt-1">
+                        {int(r.orderRoutes)} đơn-tuyến · {int(r.lateOrders)} trễ ·{" "}
+                        <b title={r.ciLow == null ? undefined : `Khoảng tin cậy 95%: ${pct(r.ciLow)} – ${pct(r.ciHigh)}`}>
+                          {pct(r.lateRate)}
+                        </b>
+                      </div>
                     </button>
                   </li>
                 );
@@ -619,12 +798,12 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                 ))}
               </div>
               <Note>
-                Tỷ trọng có dấu: φ có thể âm khi giai đoạn ngắn hơn benchmark; thanh vẽ từ mốc 0, không cắt về 0. Dựa trên {int(attrRow.orders)} đơn của tuyến này.
+                Thanh kéo sang phải (+) là khâu chậm hơn mặt bằng chung; kéo sang trái (−) là khâu làm nhanh hơn chuẩn. Dựa trên {int(attrRow.orders)} đơn của tuyến này.
               </Note>
             </>
           ) : (
             <p className="text-sm text-slate-600">
-              {attrRow ? "Tuyến này không có đơn trễ." : "Chưa có dữ liệu attribution cho tuyến này."}
+              {attrRow ? "Tuyến này không có đơn trễ." : "Chưa có dữ liệu phân tích giai đoạn cho tuyến này."}
             </p>
           )}
           <details className="mt-3 text-xs">
@@ -635,8 +814,9 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                 [0.5, "Trung vị (mặc định)"],
                 [0.25, "Tốt (P25)"],
               ].map(([v, t]) => (
-                <button key={v} className={"btn " + (q === v ? "btn-main" : "")} aria-pressed={q === v} onClick={() => setQ(v)}>{t}</button>
+                <button key={v} type="button" className={"btn " + (q === v ? "btn-main" : "")} aria-pressed={q === v} onClick={() => setQ(v)}>{t}</button>
               ))}
+              {attrApi.loading && <span className="text-slate-500">Đang cập nhật…</span>}
             </div>
           </details>
         </Block>
@@ -694,8 +874,8 @@ export default function DssView({ year, setYear, sim, initRoute }) {
         </Block>
       </div>
 
-      <details id="dss-support" className="panel p-4 scroll-mt-28" open={openSupport} onToggle={(e) => setOpenSupport(e.currentTarget.open)}>
-        <summary className="cursor-pointer font-semibold">Phân tích hỗ trợ: Promise policy và Seller scorecard</summary>
+      <details id="dss-support" className="panel p-4 scroll-mt-16" open={openSupport} onToggle={(e) => setOpenSupport(e.currentTarget.open)}>
+        <summary className="cursor-pointer font-semibold">Phân tích hỗ trợ: Ngày cam kết và Người bán</summary>
         <div className="mt-4 space-y-4">
           <Block id="promise">
             {promiseApi.error || policyApi.error ? (
@@ -721,48 +901,75 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                     <KV k="Tỷ lệ trễ hiện tại">{pct(cur.lateRate)}</KV>
                   </div>
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-2" role="group" aria-label="Phạm vi bảng mức phục vụ">
+                    <div className="flex flex-wrap items-center gap-2 mb-2" role="group" aria-label="Phạm vi bảng ngày cam kết theo khối lượng hàng">
                       <button className={"btn " + (policyScope === "route" ? "btn-main" : "")} aria-pressed={policyScope === "route"} onClick={() => setPolicyScope("route")}>
-                        Tuyến đang xem {onRouteRows.length ? `(${onRouteRows.length})` : ""}
+                        Tuyến đang xem {onRouteWeightRows.length ? `(${onRouteWeightRows.length})` : ""}
                       </button>
                       <button className={"btn " + (policyScope === "top" ? "btn-main" : "")} aria-pressed={policyScope === "top"} onClick={() => setPolicyScope("top")}>
-                        Top 5 của API ({policyRows.length})
+                        Top 5 cần điều chỉnh ({topWeightRows.length})
                       </button>
                     </div>
-                    {!policyShown.length ? (
+                    {!weightShown.length ? (
                       <div className="text-xs text-slate-600 bg-slate-50 rounded px-3 py-2" role="status">
-                        <b>{routeLabel(cur.route)}</b> không nằm trong top 5 tuyến có đơn tránh được cao nhất do API chọn.{" "}
-                        <button className="underline text-teal-800" onClick={() => setPolicyScope("top")}>Xem top 5 để tham khảo</button>
+                        <b>{routeLabel(cur.route)}</b> chưa có nhóm khối lượng nào đạt đủ {int(params.min_orders)} đơn để tách riêng.{" "}
+                        <button className="underline text-teal-800" onClick={() => setPolicyScope("top")}>Xem Top 5 cần điều chỉnh</button>
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-xs">
                           <thead className="text-left text-slate-500">
                             <tr>
-                              <th className="py-1 px-2">Tuyến</th>
-                              <th className="text-right px-2">Mức phục vụ</th>
+                              <th className="py-1 px-2">
+                                {policyScope === "top" ? "Tuyến · Nhóm hàng" : `Nhóm hàng (${routeLabel(cur.route)})`}
+                              </th>
+                              <th className="text-right px-2"><Tip t={TIPS.currentPromise}>Cam kết hiện tại</Tip></th>
                               <th className="text-right px-2">Ngày cam kết cần</th>
-                              <th className="text-right px-2">Tỷ lệ trễ</th>
+                              <th className="px-2">Đánh giá</th>
                               <th className="text-right px-2">Đơn tránh được</th>
                               <th className="text-right px-2">Đơn trễ mới</th>
                               <th className="text-right px-2"><Tip t={TIPS.net}>Chênh ròng</Tip></th>
                             </tr>
                           </thead>
                           <tbody>
-                            {policyShown.map((v, i) => {
+                            {weightShown.map((v) => {
+                              const cellKey = `${v.route}|${v.weightBand}`;
+                              const ps = PS[v.label] || PS.ok;
                               const isCur = v.route === cur?.route;
+                              const isFlash = flashKey === "weight:" + cellKey;
+                              const netColor =
+                                v.net > 0
+                                  ? "text-teal-700"
+                                  : v.net < 0
+                                    ? "text-red-700"
+                                    : "text-slate-600";
                               return (
-                                <tr key={v.route + "|" + v.serviceLevel + "|" + i} className={"border-t border-slate-100 " + (isCur ? "bg-teal-50 font-medium" : "")}>
+                                <tr
+                                  key={cellKey}
+                                  data-weight-cell={cellKey}
+                                  onClick={policyScope === "top" ? () => setSel(v.route) : undefined}
+                                  className={
+                                    "border-t border-slate-100 " +
+                                    (policyScope === "top" ? "cursor-pointer " : "") +
+                                    (isFlash || (policyScope === "top" && isCur)
+                                      ? "bg-teal-50 font-medium"
+                                      : policyScope === "top"
+                                        ? "hover:bg-slate-50"
+                                        : "") +
+                                    (isFlash ? " ring-2 ring-inset ring-teal-500" : "")
+                                  }
+                                >
                                   <td className="py-1.5 px-2 font-medium">
-                                    {routeLabel(v.route)}
-                                    {isCur && policyScope === "top" && <span className="ml-2 text-[11px] font-normal text-teal-800">● đang xem</span>}
+                                    {policyScope === "top"
+                                      ? `${routeLabel(v.route)} · ${weightLabel(v.weightBand)}`
+                                      : weightLabel(v.weightBand)}
+                                    <span className="ml-1.5 text-[11px] font-normal text-slate-500">({int(v.orders)} đơn)</span>
                                   </td>
-                                  <td className="text-right px-2">{pct(v.serviceLevel)}</td>
+                                  <td className="text-right px-2 text-slate-600">{v.currentPromiseDays == null ? "—" : num(v.currentPromiseDays, 1)}</td>
                                   <td className="text-right px-2">{int(v.neededDays)}</td>
-                                  <td className="text-right px-2">{pct(v.lateRate)}</td>
+                                  <td className="px-2"><Pill t={ps[0]} c={ps[1]} /></td>
                                   <td className="text-right px-2">{int(v.avoidable)}</td>
                                   <td className="text-right px-2">{int(v.newLate)}</td>
-                                  <td className="text-right px-2 font-semibold">{v.net >= 0 ? "+" : "−"}{int(Math.abs(v.net))}</td>
+                                  <td className={"text-right px-2 font-semibold " + netColor}>{v.net > 0 ? "+" : v.net < 0 ? "−" : ""}{int(Math.abs(v.net))}</td>
                                 </tr>
                               );
                             })}
@@ -777,7 +984,7 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                     Toàn hệ thống: trễ {int(br.promise_summary.late_orders_before)} → {int(br.promise_summary.late_orders_after)} đơn; ròng <b>{int(br.promise_summary.net_avoided_orders)}</b> (phát sinh {int(br.promise_summary.new_late_orders)} đơn trễ mới).
                   </p>
                 )}
-                <Note>Đổi ngày cam kết chỉ đổi định nghĩa “trễ”, không rút ngắn thời gian giao. Bảng là mức phục vụ 85/90/95%; API chỉ trả top 5 tuyến theo đơn tránh được nên tuyến đang xem có thể không có trong bảng. Chọn “Top 5 của API” để xem toàn bộ, dòng trùng tuyến được đẩy lên đầu.</Note>
+                <Note>Đổi ngày cam kết chỉ đổi định nghĩa “trễ”, không rút ngắn thời gian giao. Bảng tính theo từng nhóm khối lượng hàng ở mức phục vụ 90% (khớp trực tiếp với nhóm Chính sách cam kết trong Tổng hợp hành động).</Note>
               </>
             )}
           </Block>
@@ -790,7 +997,15 @@ export default function DssView({ year, setYear, sim, initRoute }) {
             ) : (
               <>
                 <Takeaway>
-                  Cần ít nhất <b>{int(port.kCover50)}</b> người bán để phủ 50% đơn trễ; 10 người đầu chiếm <b>{pct(port.topShare)}</b> đơn trễ. Chọn một nhóm để xem danh sách.
+                  {port.kCover50 <= 20 ? (
+                    <>
+                      Đơn trễ <b>tập trung khá cao</b>: 10 người bán đầu chiếm <b>{pct(port.topShare)}</b> đơn trễ (chỉ <b>{int(port.kCover50)} người</b> đã phủ một nửa) — ưu tiên làm việc trực tiếp với nhóm <b>Ưu tiên</b> bên dưới.
+                    </>
+                  ) : (
+                    <>
+                      Đơn trễ <b>phân tán rộng</b>: 10 người bán trễ nhiều nhất chỉ chiếm <b>{pct(port.topShare)}</b> tổng đơn trễ (cần tới <b>{int(port.kCover50)} người</b> mới phủ một nửa) — chỉ xử lý top người bán chưa đủ, nên kết hợp tối ưu theo tuyến.
+                    </>
+                  )}
                 </Takeaway>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="group" aria-label="Nhóm người bán">
                   {segs.map((s) => {
@@ -816,23 +1031,39 @@ export default function DssView({ year, setYear, sim, initRoute }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {shownSellers.map((s) => (
-                        <tr key={s.id} className="border-t border-slate-100">
-                          <td className="py-1.5 px-2 font-medium">
-                            <span title={"Mã đầy đủ: " + s.id}>{sellerIdentity(s)}</span>
-                            <CopyBtn text={s.id} />
-                          </td>
-                          <td className="text-right px-2">{int(s.orders)}</td>
-                          <td className="text-right px-2">{int(s.lateOrders)}</td>
-                          <td className="text-right px-2 font-semibold">{pct(s.lateRate)}</td>
-                          <td className="text-right px-2">{pct(s.badReviewRate)}</td>
-                        </tr>
-                      ))}
+                      {shownSellers.map((s) => {
+                        const on = s.id === selSeller;
+                        const isFlash = flashKey === "seller:" + s.id;
+                        return (
+                          <tr
+                            key={s.id}
+                            data-seller={s.id}
+                            onClick={() => setSelSeller(s.id)}
+                            className={
+                              "border-t border-slate-100 cursor-pointer " +
+                              (on ? "bg-teal-50" : "hover:bg-slate-50") +
+                              (isFlash ? " ring-2 ring-inset ring-teal-500" : "")
+                            }
+                          >
+                            <td className={"py-1.5 px-2 font-medium border-l-4 " + (on ? "border-teal-600" : "border-transparent")}>
+                              <span title={"Mã đầy đủ: " + s.id}>{sellerIdentity(s)}</span>
+                              {on && <span className="ml-2 text-[11px] font-normal text-teal-800">● đang xem</span>}
+                              <CopyBtn text={s.id} />
+                            </td>
+                            <td className="text-right px-2">{int(s.orders)}</td>
+                            <td className="text-right px-2">{int(s.lateOrders)}</td>
+                            <td className="text-right px-2 font-semibold">{pct(s.lateRate)}</td>
+                            <td className="text-right px-2">{pct(s.badReviewRate)}</td>
+                          </tr>
+                        );
+                      })}
                       {!shownSellers.length && <tr><td colSpan="5" className="py-4 text-center text-slate-500">Không có người bán nào trong nhóm này.</td></tr>}
                     </tbody>
                   </table>
                 </div>
-                <Note>Hiển thị tối đa 10 người đầu mỗi nhóm.</Note>
+                <Note>
+                  Hiển thị tối đa 10 người đầu mỗi nhóm. “Cần thêm dữ liệu” là các người bán có dưới {int(params.seller_min_orders)} đơn hàng nên chưa đủ cỡ mẫu để kết luận ổn định hay cần ưu tiên.
+                </Note>
               </>
             )}
           </Block>
@@ -840,16 +1071,16 @@ export default function DssView({ year, setYear, sim, initRoute }) {
       </details>
 
       <Block id="brief">
-        <Takeaway>Bấm vào một dòng để xem chi tiết, bấm “Ghi nhận khuyến nghị” để lưu cho đơn vị phụ trách (chỉ ghi log, không thực thi).</Takeaway>
+        <Takeaway>Bấm vào một dòng để xem chi tiết ở đúng khối tương ứng; bấm “Ghi nhận khuyến nghị” để lưu vào danh sách theo dõi (không tự thay đổi vận hành).</Takeaway>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
-          <BriefGroup src="route" title="Tuyến cần hành động" owner={ownerOf(br.route_actions)}><BriefList rows={briefRoute} {...listProps} /></BriefGroup>
-          <BriefGroup src="attr" title="Thanh toán" owner={ownerOf(br.payment_actions)}><BriefList rows={briefPay} {...listProps} /></BriefGroup>
-          <BriefGroup src="promise" title="Chính sách cam kết" owner={ownerOf(br.promise_actions)}><BriefList rows={briefProm} {...listProps} /></BriefGroup>
-          <BriefGroup src="seller" title="Người bán" owner={ownerOf(br.seller_actions)}><BriefList rows={briefSell} {...listProps} /></BriefGroup>
-          <BriefGroup src="route" title="Cần thêm dữ liệu" owner={ownerOf(br.low_sample_actions)}><BriefList rows={briefMore} {...listProps} /></BriefGroup>
+          <BriefGroup src="route" onGo={go} title="Tuyến cần hành động" owner={ownerOf(br.route_actions)}><BriefList rows={briefRoute} {...listProps} /></BriefGroup>
+          <BriefGroup src="attr" onGo={go} title="Thanh toán" owner={ownerOf(br.payment_actions)}><BriefList rows={briefPay} {...listProps} /></BriefGroup>
+          <BriefGroup src="promise" onGo={go} title="Chính sách cam kết" owner={ownerOf(br.promise_actions)}><BriefList rows={briefProm} {...listProps} /></BriefGroup>
+          <BriefGroup src="seller" onGo={go} title="Người bán" owner={ownerOf(br.seller_actions)}><BriefList rows={briefSell} {...listProps} /></BriefGroup>
+          <BriefGroup src="route" onGo={go} title="Cần thêm dữ liệu" owner={ownerOf(br.low_sample_actions)}><BriefList rows={briefMore} {...listProps} /></BriefGroup>
         </div>
         <Note>
-          Năm nhóm chồng lấn trên cùng các đơn trễ nên không cộng số giữa các nhóm. Ngưỡng: min_orders={int(params.min_orders)}, low_sample&lt;{int(params.low_sample_threshold)}, seller_min={int(params.seller_min_orders)}.
+          Lưu ý: 5 nhóm trên có thể chứa cùng một số đơn trễ nên không cộng dồn giữa các nhóm. Hệ thống chỉ xét tuyến từ {int(params.min_orders)} đơn trở lên (dưới {int(params.low_sample_threshold)} đơn gắn “Mẫu nhỏ”) và người bán từ {int(params.seller_min_orders)} đơn trở lên.
         </Note>
       </Block>
     </>,

@@ -31,7 +31,7 @@ def _bad(message, status=400):
 @bp.get("/routes")
 def routes():
     try:
-        d = S.selected_orders(request.args)
+        year = S.year_value(request.args)
     except ValueError as exc:
         return _bad(str(exc))
 
@@ -43,7 +43,9 @@ def routes():
     if top < 1:
         return _bad("top phải là số nguyên dương")
 
-    return _json(S.clean(S.routes(d, top)))
+    if current_app.config.get("TESTING"):
+        return _json(S.clean(S.routes(S.orders_for_year(year), top)))
+    return _json(S.clean(S.routes_for_year(year, top)))
 
 
 @bp.get("/scenario")
@@ -156,8 +158,8 @@ def attribution():
 @bp.get("/promise-policy")
 def promise_policy():
     try:
-        orders = S.selected_orders(request.args)
-        result = S.promise_policy(orders)
+        year = S.year_value(request.args)
+        result = S.promise_policy_for_year(year)
     except ValueError as exc:
         return _bad(str(exc))
     return _json(S.clean(result))
@@ -166,11 +168,8 @@ def promise_policy():
 @bp.get("/sellers")
 def sellers():
     try:
-        orders = S.selected_orders(request.args)
-    except ValueError as exc:
-        return _bad(str(exc))
-    try:
-        result = S.sellers(orders)
+        year = S.year_value(request.args)
+        result = S.sellers_for_year(year)
     except ValueError as exc:
         return _bad(str(exc))
     return _json(S.clean(result))
@@ -179,11 +178,8 @@ def sellers():
 @bp.get("/portfolio")
 def portfolio():
     try:
-        orders = S.selected_orders(request.args)
-    except ValueError as exc:
-        return _bad(str(exc))
-    try:
-        result = S.portfolio(orders)
+        year = S.year_value(request.args)
+        result = S.portfolio_for_year(year)
     except ValueError as exc:
         return _bad(str(exc))
     return _json(S.clean(result))

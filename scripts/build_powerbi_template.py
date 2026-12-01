@@ -1,7 +1,7 @@
-"""Sinh file Power BI Template chuẩn (``reports/olist_powerbi.pbit``).
+"""Sinh/cập nhật file Power BI Template (``reports/olist_powerbi.pbit``) và
+cập nhật bố cục báo cáo cho ``reports/olist_powerbi.pbix``.
 
-File ``.pbit`` được đóng gói theo chuẩn Open Packaging Conventions (OPC) của
-Power BI Desktop:
+Tính năng:
 - 2 tham số Power Query: ``ApiBaseUrl`` (mặc định ``http://127.0.0.1:8000``) và
   ``Year`` (mặc định ``all``, danh sách ``all/2016/2017/2018``).
 - 6 bảng dữ liệu đầy đủ kiểu (UTF-8, locale ``en-US``, giữ mã bưu chính dạng Text):
@@ -10,10 +10,11 @@ Power BI Desktop:
 - 6 quan hệ Star Schema (5 active + 1 inactive cho ``seller_location_id``).
 - 12 Measure DAX chuẩn (7 cho ``order_route`` khớp Dashboard/DSS, 5 cho
   ``fact_delivery_sla`` khớp OLAP).
-- 2 trang báo cáo dựng sẵn (Tổng quan Giao hàng & SLA + Truy vấn đa chiều OLAP)
-  để người dùng mở lên là xem và tự chỉnh sửa ngay.
+- 2 trang báo cáo đã căn chỉnh bố cục gọn gàng (Slicer Dropdown, KPI Card không
+  bị khuất nhãn, lọc tháng mẫu nhỏ <50 đơn & thanh toán rỗng, bảng OLAP đủ rộng
+  hiển thị trọn vẹn mọi cột).
 
-Chạy lại bất cứ khi nào cần cập nhật template:
+Chạy lại bất cứ khi nào cần cập nhật template & báo cáo:
     python scripts/build_powerbi_template.py
 """
 
@@ -26,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_PATH = ROOT / "reports" / "olist_powerbi.pbit"
+PBIX_PATH = ROOT / "reports" / "olist_powerbi.pbix"
 
 
 def _guid(seed: str) -> str:
@@ -79,7 +81,7 @@ def _m_csv_lines(
     typed_entries = ", ".join(f'{{"{col}", {m_type}}}' for col, m_type in type_pairs)
     return [
         "let",
-        f"    Source = Csv.Document({web_call}, [Delimiter = \",\", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),",
+        f'    Source = Csv.Document({web_call}, [Delimiter = ",", Encoding = 65001, QuoteStyle = QuoteStyle.Csv]),',
         "    Headers = Table.PromoteHeaders(Source, [PromoteAllScalars = true]),",
         f'    Typed = Table.TransformColumnTypes(Headers, {{{typed_entries}}}, "en-US")',
         "in",
@@ -441,6 +443,164 @@ def _meas_select(alias: str, entity: str, prop: str) -> dict:
     }
 
 
+def _vc_objects(title: str | None) -> dict:
+    objs: dict = {
+        "background": [
+            {
+                "properties": {
+                    "show": {"expr": {"Literal": {"Value": "true"}}},
+                    "color": {"solid": {"color": {"expr": {"Literal": {"Value": "'#FFFFFF'"}}}}},
+                    "transparency": {"expr": {"Literal": {"Value": "0D"}}},
+                }
+            }
+        ],
+        "border": [
+            {
+                "properties": {
+                    "show": {"expr": {"Literal": {"Value": "true"}}},
+                    "color": {"solid": {"color": {"expr": {"Literal": {"Value": "'#CBD5E1'"}}}}},
+                    "radius": {"expr": {"Literal": {"Value": "6D"}}},
+                }
+            }
+        ],
+    }
+    if title:
+        objs["title"] = [
+            {
+                "properties": {
+                    "show": {"expr": {"Literal": {"Value": "true"}}},
+                    "text": {"expr": {"Literal": {"Value": f"'{title}'"}}},
+                    "fontSize": {"expr": {"Literal": {"Value": "11D"}}},
+                    "fontColor": {
+                        "solid": {"color": {"expr": {"Literal": {"Value": "'#0F172A'"}}}}
+                    },
+                }
+            }
+        ]
+    return objs
+
+
+def _slicer_objects() -> dict:
+    return {
+        "data": [
+            {
+                "properties": {
+                    "mode": {"expr": {"Literal": {"Value": "'Dropdown'"}}}
+                }
+            }
+        ],
+        "header": [
+            {
+                "properties": {
+                    "show": {"expr": {"Literal": {"Value": "false"}}}
+                }
+            }
+        ],
+    }
+
+
+def _card_objects(accent_color: str = "#0F172A") -> dict:
+    return {
+        "categoryLabels": [
+            {
+                "properties": {
+                    "show": {"expr": {"Literal": {"Value": "false"}}}
+                }
+            }
+        ],
+        "labels": [
+            {
+                "properties": {
+                    "fontSize": {"expr": {"Literal": {"Value": "28D"}}},
+                    "color": {
+                        "solid": {
+                            "color": {"expr": {"Literal": {"Value": f"'{accent_color}'"}}}
+                        }
+                    },
+                }
+            }
+        ],
+    }
+
+
+def _trend_min_orders_filter() -> list[dict]:
+    return [
+        {
+            "name": "FilterTrendMin50",
+            "expression": {
+                "Measure": {
+                    "Expression": {"SourceRef": {"Entity": "order_route"}},
+                    "Property": "Tong don-tuyen",
+                }
+            },
+            "filter": {
+                "Version": 2,
+                "From": [{"Name": "o", "Entity": "order_route", "Type": 0}],
+                "Where": [
+                    {
+                        "Condition": {
+                            "Comparison": {
+                                "ComparisonKind": 2,
+                                "Left": {
+                                    "Measure": {
+                                        "Expression": {"SourceRef": {"Source": "o"}},
+                                        "Property": "Tong don-tuyen",
+                                    }
+                                },
+                                "Right": {"Literal": {"Value": "50D"}},
+                            }
+                        }
+                    }
+                ],
+            },
+            "type": "Advanced",
+            "howCreated": 0,
+        }
+    ]
+
+
+def _valid_payment_filter() -> list[dict]:
+    return [
+        {
+            "name": "FilterValidPayment",
+            "expression": {
+                "Column": {
+                    "Expression": {"SourceRef": {"Entity": "order_route"}},
+                    "Property": "payment_type",
+                }
+            },
+            "filter": {
+                "Version": 2,
+                "From": [{"Name": "o", "Entity": "order_route", "Type": 0}],
+                "Where": [
+                    {
+                        "Condition": {
+                            "In": {
+                                "Expressions": [
+                                    {
+                                        "Column": {
+                                            "Expression": {"SourceRef": {"Source": "o"}},
+                                            "Property": "payment_type",
+                                        }
+                                    }
+                                ],
+                                "Values": [
+                                    [{"Literal": {"Value": "'credit_card'"}}],
+                                    [{"Literal": {"Value": "'boleto'"}}],
+                                    [{"Literal": {"Value": "'voucher'"}}],
+                                    [{"Literal": {"Value": "'debit_card'"}}],
+                                ],
+                            }
+                        }
+                    }
+                ],
+            },
+            "type": "Categorical",
+            "howCreated": 0,
+        }
+    ]
+
+
 def _visual_container(
     name: str,
     *,
@@ -455,6 +615,9 @@ def _visual_container(
     selects: list[dict],
     title: str | None = None,
     order_by: list[dict] | None = None,
+    objects: dict | None = None,
+    filters: list[dict] | None = None,
+    column_headers: dict[str, str] | None = None,
 ) -> dict:
     proto: dict = {"Version": 2, "From": from_sources, "Select": selects}
     if order_by:
@@ -464,17 +627,14 @@ def _visual_container(
         "projections": projections,
         "prototypeQuery": proto,
         "drillFilterOtherVisuals": True,
+        "vcObjects": _vc_objects(title),
     }
-    if title:
-        single_visual["vcObjects"] = {
-            "title": [
-                {
-                    "properties": {
-                        "show": {"expr": {"Literal": {"Value": "true"}}},
-                        "text": {"expr": {"Literal": {"Value": f"'{title}'"}}},
-                    }
-                }
-            ]
+    if objects:
+        single_visual["objects"] = objects
+    if column_headers:
+        single_visual["columnProperties"] = {
+            query_ref: {"displayName": label}
+            for query_ref, label in column_headers.items()
         }
     config = {
         "name": _guid(f"visual:{name}").replace("-", "")[:20],
@@ -500,11 +660,23 @@ def _visual_container(
         "width": w,
         "height": h,
         "config": json.dumps(config, ensure_ascii=False),
-        "filters": "[]",
+        "filters": json.dumps(filters or [], ensure_ascii=False),
     }
 
 
-def _card(name: str, entity: str, measure: str, title: str, x: float, y: float, w: float, h: float, z: int) -> dict:
+def _card(
+    name: str,
+    entity: str,
+    measure: str,
+    title: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    z: int,
+    *,
+    accent: str = "#0F172A",
+) -> dict:
     alias = entity[0]
     return _visual_container(
         name,
@@ -518,10 +690,21 @@ def _card(name: str, entity: str, measure: str, title: str, x: float, y: float, 
         from_sources=[{"Name": alias, "Entity": entity, "Type": 0}],
         selects=[_meas_select(alias, entity, measure)],
         title=title,
+        objects=_card_objects(accent),
     )
 
 
-def _slicer(name: str, entity: str, prop: str, title: str, x: float, y: float, w: float, h: float, z: int) -> dict:
+def _slicer(
+    name: str,
+    entity: str,
+    prop: str,
+    title: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    z: int,
+) -> dict:
     alias = entity[0]
     return _visual_container(
         name,
@@ -535,24 +718,35 @@ def _slicer(name: str, entity: str, prop: str, title: str, x: float, y: float, w
         from_sources=[{"Name": alias, "Entity": entity, "Type": 0}],
         selects=[_col_select(alias, entity, prop)],
         title=title,
+        objects=_slicer_objects(),
     )
 
 
 def build_report_layout() -> dict:
-    # Page 1: BI Dashboard overview (order_route + dim_time)
+    # Page 1: Tổng quan SLA (order_route + dim_time)
     page1_visuals = [
-        _slicer("p1_year", "dim_time", "year", "Loc theo nam", 16, 16, 200, 100, 0),
-        _card("p1_orders", "order_route", "Tong don-tuyen", "Tong don-tuyen", 228, 16, 245, 100, 1),
-        _card("p1_late_rate", "order_route", "Ty le giao tre", "Ty le giao tre", 485, 16, 245, 100, 2),
-        _card("p1_lead", "order_route", "Thoi gian giao TB", "Thoi gian giao TB (ngay)", 742, 16, 255, 100, 3),
-        _card("p1_transit", "order_route", "Van chuyen TB", "Van chuyen TB (ngay)", 1009, 16, 255, 100, 4),
-        # Line chart: late rate trend by year/month
+        _slicer("p1_year", "dim_time", "year", "Lọc theo năm", 16, 12, 188, 92, 0),
+        _card("p1_orders", "order_route", "Tong don-tuyen", "Tổng đơn-tuyến", 216, 12, 253, 92, 1),
+        _card(
+            "p1_late_rate",
+            "order_route",
+            "Ty le giao tre",
+            "Tỷ lệ giao trễ",
+            481,
+            12,
+            253,
+            92,
+            2,
+            accent="#C2410C",
+        ),
+        _card("p1_lead", "order_route", "Thoi gian giao TB", "Thời gian giao TB (ngày)", 746, 12, 253, 92, 3),
+        _card("p1_transit", "order_route", "Van chuyen TB", "Vận chuyển TB (ngày)", 1011, 12, 253, 92, 4),
         _visual_container(
             "p1_trend",
             x=16,
-            y=130,
-            w=616,
-            h=275,
+            y=116,
+            w=618,
+            h=286,
             z=5,
             visual_type="lineChart",
             projections={
@@ -571,15 +765,15 @@ def build_report_layout() -> dict:
                 _col_select("d", "dim_time", "month"),
                 _meas_select("o", "order_route", "Ty le giao tre"),
             ],
-            title="Xu huong ty le giao tre theo thoi gian",
+            title="Xu hướng tỷ lệ giao trễ theo tháng (≥ 50 đơn)",
+            filters=_trend_min_orders_filter(),
         ),
-        # Table: routes breakdown
         _visual_container(
             "p1_routes",
-            x=648,
-            y=130,
-            w=616,
-            h=275,
+            x=646,
+            y=116,
+            w=618,
+            h=286,
             z=6,
             visual_type="tableEx",
             projections={
@@ -610,15 +804,21 @@ def build_report_layout() -> dict:
                     },
                 }
             ],
-            title="Chi tiet giao tre theo tuyen",
+            title="Chi tiết giao trễ theo tuyến",
+            column_headers={
+                "order_route.route": "Tuyến",
+                "order_route.Tong don-tuyen": "Đơn-tuyến",
+                "order_route.So don tre": "Đơn trễ",
+                "order_route.Ty le giao tre": "Tỷ lệ trễ",
+                "order_route.Van chuyen TB": "Vận chuyển TB",
+            },
         ),
-        # Bar chart: late rate by customer state
         _visual_container(
             "p1_state_bar",
             x=16,
-            y=420,
-            w=616,
-            h=284,
+            y=414,
+            w=618,
+            h=292,
             z=7,
             visual_type="clusteredBarChart",
             projections={
@@ -641,15 +841,14 @@ def build_report_layout() -> dict:
                     },
                 }
             ],
-            title="Ty le giao tre theo bang khach hang",
+            title="Tỷ lệ giao trễ theo bang khách hàng",
         ),
-        # Column chart: 3 stages by payment type
         _visual_container(
             "p1_stages",
-            x=648,
-            y=420,
-            w=616,
-            h=284,
+            x=646,
+            y=414,
+            w=618,
+            h=292,
             z=8,
             visual_type="clusteredColumnChart",
             projections={
@@ -667,24 +866,45 @@ def build_report_layout() -> dict:
                 _meas_select("o", "order_route", "Chuan bi TB"),
                 _meas_select("o", "order_route", "Van chuyen TB"),
             ],
-            title="Thoi gian TB 3 giai doan theo phuong thuc thanh toan (ngay)",
+            title="Thời gian TB 3 giai đoạn theo phương thức thanh toán (ngày)",
+            filters=_valid_payment_filter(),
         ),
     ]
 
-    # Page 2: OLAP Star Schema multi-dimensional exploration
+    # Page 2: Truy vấn OLAP (Star Schema 5 bảng)
     page2_visuals = [
-        _slicer("p2_year", "dim_time", "year", "Nam", 16, 16, 190, 100, 0),
-        _slicer("p2_sstate", "dim_seller", "state", "Bang nguoi ban", 218, 16, 210, 100, 1),
-        _slicer("p2_cstate", "dim_location", "state", "Bang khach hang", 440, 16, 210, 100, 2),
-        _card("p2_gmv", "fact_delivery_sla", "Tong doanh thu (GMV)", "Tong doanh thu (R$)", 662, 16, 295, 100, 3),
-        _card("p2_review", "fact_delivery_sla", "Diem danh gia TB", "Diem danh gia TB", 969, 16, 295, 100, 4),
-        # Matrix: Category x Quarter -> Late Rate (OLAP)
+        _slicer("p2_year", "dim_time", "year", "Năm", 16, 12, 180, 92, 0),
+        _slicer("p2_sstate", "dim_seller", "state", "Bang người bán", 208, 12, 200, 92, 1),
+        _slicer("p2_cstate", "dim_location", "state", "Bang khách hàng", 420, 12, 200, 92, 2),
+        _card(
+            "p2_gmv",
+            "fact_delivery_sla",
+            "Tong doanh thu (GMV)",
+            "Tổng doanh thu (R$)",
+            636,
+            12,
+            308,
+            92,
+            3,
+            accent="#0F766E",
+        ),
+        _card(
+            "p2_review",
+            "fact_delivery_sla",
+            "Diem danh gia TB",
+            "Điểm đánh giá TB",
+            956,
+            12,
+            308,
+            92,
+            4,
+        ),
         _visual_container(
             "p2_matrix",
             x=16,
-            y=130,
-            w=680,
-            h=574,
+            y=116,
+            w=500,
+            h=590,
             z=5,
             visual_type="pivotTable",
             projections={
@@ -702,15 +922,19 @@ def build_report_layout() -> dict:
                 _col_select("t", "dim_time", "quarter"),
                 _meas_select("f", "fact_delivery_sla", "Ty le tre (OLAP)"),
             ],
-            title="Ma tran OLAP: Ty le tre theo danh muc x quy",
+            title="Ma trận OLAP: Tỷ lệ trễ theo danh mục × quý",
+            column_headers={
+                "dim_product.category_name_english": "Danh mục",
+                "dim_time.quarter": "Quý",
+                "fact_delivery_sla.Ty le tre (OLAP)": "Tỷ lệ trễ",
+            },
         ),
-        # Table: Category summary
         _visual_container(
             "p2_cat_table",
-            x=712,
-            y=130,
-            w=552,
-            h=574,
+            x=528,
+            y=116,
+            w=736,
+            h=590,
             z=6,
             visual_type="tableEx",
             projections={
@@ -746,7 +970,15 @@ def build_report_layout() -> dict:
                     },
                 }
             ],
-            title="Tong hop theo danh muc san pham (Star Schema)",
+            title="Tổng hợp theo danh mục sản phẩm (Star Schema)",
+            column_headers={
+                "dim_product.category_name_english": "Danh mục",
+                "fact_delivery_sla.Tong dong san pham": "Số dòng",
+                "fact_delivery_sla.Tong doanh thu (GMV)": "GMV (R$)",
+                "fact_delivery_sla.Tong phi van chuyen": "Phí VC (R$)",
+                "fact_delivery_sla.Ty le tre (OLAP)": "Tỷ lệ trễ",
+                "fact_delivery_sla.Diem danh gia TB": "Điểm TB",
+            },
         ),
     ]
 
@@ -801,6 +1033,24 @@ def build_report_layout() -> dict:
         }
     ]
 
+    page_bg = json.dumps(
+        {
+            "objects": {
+                "background": [
+                    {
+                        "properties": {
+                            "color": {
+                                "solid": {"color": {"expr": {"Literal": {"Value": "'#F8FAFC'"}}}}
+                            },
+                            "transparency": {"expr": {"Literal": {"Value": "0D"}}},
+                        }
+                    }
+                ]
+            }
+        },
+        ensure_ascii=False,
+    )
+
     return {
         "config": json.dumps(report_config, ensure_ascii=False),
         "id": 0,
@@ -808,8 +1058,8 @@ def build_report_layout() -> dict:
         "resourcePackages": resource_packages,
         "sections": [
             {
-                "config": "{}",
-                "displayName": "Tong quan SLA",
+                "config": page_bg,
+                "displayName": "Tổng quan SLA",
                 "displayOption": 1,
                 "filters": "[]",
                 "height": 720.0,
@@ -819,8 +1069,8 @@ def build_report_layout() -> dict:
                 "width": 1280.0,
             },
             {
-                "config": "{}",
-                "displayName": "Truy van OLAP",
+                "config": page_bg,
+                "displayName": "Truy vấn OLAP",
                 "displayOption": 1,
                 "filters": "[]",
                 "height": 720.0,
@@ -861,10 +1111,10 @@ def build_base_theme() -> dict:
         "minimum": "#DEEFFF",
         "null": "#FF7F48",
         "textClasses": {
-            "callout": {"fontSize": 32, "fontFace": "DIN", "color": "#252423"},
-            "title": {"fontSize": 12, "fontFace": "DIN", "color": "#252423"},
-            "header": {"fontSize": 12, "fontFace": "Segoe UI Semibold", "color": "#252423"},
-            "label": {"fontSize": 10, "fontFace": "Segoe UI", "color": "#252423"},
+            "callout": {"fontSize": 28, "fontFace": "DIN", "color": "#0F172A"},
+            "title": {"fontSize": 11, "fontFace": "Segoe UI Semibold", "color": "#0F172A"},
+            "header": {"fontSize": 11, "fontFace": "Segoe UI Semibold", "color": "#334155"},
+            "label": {"fontSize": 10, "fontFace": "Segoe UI", "color": "#334155"},
         },
     }
 
@@ -939,8 +1189,6 @@ def build_pbit(
             base_pbit = default_base
 
     if base_pbit and base_pbit.is_file():
-        # Giữ nguyên Version, Settings, Metadata, BaseTheme từ bản Power BI Desktop thật,
-        # gỡ SecurityBindings (chữ ký cũ sẽ không khớp sau khi sửa) và thay DataModelSchema/Layout.
         with zipfile.ZipFile(base_pbit, mode="r") as src:
             base_files = {
                 name: src.read(name)
@@ -1001,6 +1249,122 @@ def build_pbit(
     return output_path
 
 
+def _pbir_filter_from_legacy(legacy_filter: dict) -> dict:
+    return {
+        "name": legacy_filter["name"],
+        "field": legacy_filter["expression"],
+        "type": legacy_filter["type"],
+        "filter": legacy_filter["filter"],
+        "howCreated": "User",
+    }
+
+
+def update_pbix_layout(pbix_path: Path = PBIX_PATH) -> Path | None:
+    """Cập nhật bố cục PBIR (vị trí, dropdown slicer, card không cắt chữ, filter,
+    cột hiển thị trọn vẹn) trực tiếp trong ``reports/olist_powerbi.pbix`` mà vẫn
+    giữ nguyên toàn bộ ``DataModel`` đã nén sẵn.
+    """
+    if not pbix_path.is_file():
+        return None
+
+    layout = build_report_layout()
+    sections_by_name = {s["name"]: s for s in layout["sections"]}
+    visual_by_id: dict[str, tuple[dict, dict]] = {}
+    for sec in layout["sections"]:
+        for vc in sec["visualContainers"]:
+            cfg = json.loads(vc["config"])
+            visual_by_id[cfg["name"]] = (vc, cfg)
+
+    with zipfile.ZipFile(pbix_path, mode="r") as src:
+        compress_map = {info.filename: info.compress_type for info in src.infolist()}
+        entries = {
+            name: src.read(name)
+            for name in src.namelist()
+            if name != "SecurityBindings"
+        }
+
+    if "[Content_Types].xml" in entries:
+        ct = entries["[Content_Types].xml"].decode("utf-8-sig")
+        ct = ct.replace('<Override PartName="/SecurityBindings" ContentType="" />', "")
+        entries["[Content_Types].xml"] = ct.encode("utf-8-sig")
+
+    for name in list(entries.keys()):
+        if name.endswith("/page.json"):
+            page = json.loads(entries[name].decode("utf-8"))
+            sec = sections_by_name.get(page.get("name"))
+            if sec:
+                page["displayName"] = sec["displayName"]
+                page["objects"] = {
+                    "background": [
+                        {
+                            "properties": {
+                                "color": {
+                                    "solid": {
+                                        "color": {"expr": {"Literal": {"Value": "'#F8FAFC'"}}}
+                                    }
+                                },
+                                "transparency": {"expr": {"Literal": {"Value": "0D"}}},
+                            }
+                        }
+                    ]
+                }
+                entries[name] = json.dumps(page, ensure_ascii=False).encode("utf-8")
+        elif name.endswith("/visual.json"):
+            vdoc = json.loads(entries[name].decode("utf-8"))
+            vid = vdoc.get("name")
+            if vid not in visual_by_id:
+                continue
+            vc, cfg = visual_by_id[vid]
+            sv = cfg["singleVisual"]
+            pos = cfg["layouts"][0]["position"]
+            vdoc["position"] = {
+                "x": pos["x"],
+                "y": pos["y"],
+                "z": pos["z"] * 1000,
+                "height": pos["height"],
+                "width": pos["width"],
+                "tabOrder": pos["tabOrder"] * 1000,
+            }
+            vdoc["visual"]["visualContainerObjects"] = sv["vcObjects"]
+            if "objects" in sv:
+                vdoc["visual"]["objects"] = sv["objects"]
+            else:
+                vdoc["visual"].pop("objects", None)
+
+            col_headers = sv.get("columnProperties") or {}
+            if col_headers:
+                for role in vdoc["visual"].get("query", {}).get("queryState", {}).values():
+                    for proj in role.get("projections", []):
+                        entry = col_headers.get(proj.get("queryRef"))
+                        label = entry.get("displayName") if isinstance(entry, dict) else entry
+                        if label:
+                            proj["displayName"] = label
+
+            legacy_filters = json.loads(vc.get("filters") or "[]")
+            if legacy_filters:
+                vdoc["filterConfig"] = {
+                    "filters": [_pbir_filter_from_legacy(f) for f in legacy_filters]
+                }
+            else:
+                vdoc.pop("filterConfig", None)
+
+            entries[name] = json.dumps(vdoc, ensure_ascii=False).encode("utf-8")
+
+    tmp_path = pbix_path.with_suffix(".pbix.tmp")
+    with zipfile.ZipFile(tmp_path, mode="w", compression=zipfile.ZIP_DEFLATED) as dst:
+        for name, content in entries.items():
+            dst.writestr(
+                name,
+                content,
+                compress_type=compress_map.get(name, zipfile.ZIP_DEFLATED),
+            )
+    tmp_path.replace(pbix_path)
+    return pbix_path
+
+
 if __name__ == "__main__":
-    path = build_pbit()
-    print(f"Generated {path} ({path.stat().st_size:,} bytes)")
+    pbit = build_pbit()
+    print(f"Generated {pbit} ({pbit.stat().st_size:,} bytes)")
+    pbix = update_pbix_layout()
+    if pbix:
+        print(f"Updated {pbix} ({pbix.stat().st_size:,} bytes)")

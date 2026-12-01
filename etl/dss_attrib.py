@@ -682,9 +682,13 @@ def promise_service_levels(
         raise ValueError(f"Không có tuyến: {missing_routes}")
 
     rows = []
+    has_promise = "promise_days" in o.columns
     for route in routes:
         sub = o[o["route"] == route]
         current_late = float(sub["is_late"].mean())
+        current_promise = (
+            float(sub["promise_days"].median()) if has_promise else None
+        )
         for q in levels:
             needed = int(math.ceil(float(sub["total_lead_days"].quantile(q))))
             calibrated_late = sub["total_lead_days"] > needed
@@ -696,6 +700,7 @@ def promise_service_levels(
                     "route": route,
                     "service_level": float(q),
                     "orders": int(len(sub)),
+                    "current_promise_days": current_promise,
                     "needed_days": needed,
                     "late_rate": float(calibrated_late.mean()),
                     "current_late_rate": current_late,
