@@ -79,6 +79,13 @@ export function mapScenario(payload = {}) {
     avoided: finite(payload.avoided),
     bottleneck: payload.bottleneck || null,
     hasBottleneck: !!payload.has_bottleneck,
+    stageMeans: payload.stage_means
+      ? {
+          approval: finite(payload.stage_means.approval),
+          prep: finite(payload.stage_means.prep),
+          transit: finite(payload.stage_means.transit),
+        }
+      : null,
     series: (payload.series || []).map((point) => ({
       cut: finite(point.cut),
       projected: finite(point.projected),

@@ -15,6 +15,7 @@ import {
 import {
   detailOf,
   mapAttributionRow,
+  mapDefaultCut,
   mapPortfolio,
   mapPromise,
   mapRouteRows,
@@ -96,6 +97,8 @@ const fmtTime = (s) => {
   }
 };
 
+const ZERO_CUT = { approval: 0, prep: 0, transit: 0 };
+
 export default function DssView({ year, setYear, sim, initRoute, onRouteContext }) {
   const [sort, setSort] = useState("rate");
   const [sel, setSel] = useState(initRoute ? String(initRoute).replace("→", "->") : null);
@@ -103,7 +106,7 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
   const [to, setTo] = useState("");
   const [showAll, setShowAll] = useState(false);
   const [q, setQ] = useState(0.5);
-  const [cut, setCut] = useState({ approval: 0, prep: 0, transit: 0 });
+  const [cutState, setCutState] = useState({ key: "", cut: ZERO_CUT });
   const [target, setTarget] = useState(0.05);
   const [policyScope, setPolicyScope] = useState("route");
   const [tab, setTab] = useState(null);
@@ -118,6 +121,8 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
   const brief = useData((signal) => getDssBrief(year, signal), [year], sim);
   const routesApi = useData((signal) => getDssRoutes(year, 1000, signal), [year], sim);
   const attrApi = useData((signal) => getDssAttribution(year, q, signal), [year, q], sim);
+  const attr50Api = useData((signal) => getDssAttribution(year, 0.5, signal), [year], sim);
+  const attr25Api = useData((signal) => getDssAttribution(year, 0.25, signal), [year], sim);
   const [attrCache, setAttrCache] = useState({ year: null, data: null });
   if (attrApi.data && (attrCache.data !== attrApi.data || attrCache.year !== year)) {
     setAttrCache({ year, data: attrApi.data });
@@ -132,6 +137,9 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
   const params = brief.data?.parameters;
   const routeRows = params ? mapRouteRows(attrData, flagged, params.min_orders) : [];
   const cur = routeRows.find((r) => r.route === sel) || routeRows[0] || null;
+  const cutKey = `${year}|${cur?.route || ""}`;
+  const cut = cutState.key === cutKey ? cutState.cut : ZERO_CUT;
+  const setCut = (next) => setCutState({ key: cutKey, cut: next });
 
   const scenarioApi = useData(
     (signal) => (cur ? getDssScenario({ year, route: cur.route, cut }, signal) : null),
@@ -511,10 +519,39 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
   const topShare = attrRow?.topStage ? attrRow.causeShares[attrRow.topStage] : null;
 
   const sc = scenarioApi.data ? mapScenario(scenarioApi.data) : null;
-  const seriesMax = sc?.series?.length ? sc.series[sc.series.length - 1].cut : 0;
+  const seriesMax = sc?.series?.length ? sc.series[sc.series.length - 1].cut : 5;
+  const p25Raw = attr25Api.data && cur ? mapDefaultCut(attr25Api.data, cur.route) : null;
+  const p50Raw = attr50Api.data && cur ? mapDefaultCut(attr50Api.data, cur.route) : null;
+  const toIntCap = (v) => (v > 0 ? Math.max(1, Math.round(v)) : 0);
+  const p25Cut = p25Raw
+    ? {
+        approval: toIntCap(p25Raw.appr),
+        prep: toIntCap(p25Raw.prep),
+        transit: toIntCap(p25Raw.transit),
+      }
+    : { approval: 0, prep: 0, transit: 0 };
+  const stageMax = Object.fromEntries(
+    ["approval", "prep", "transit"].map((k) => [
+      k,
+      p25Raw ? p25Cut[k] : Math.max(1, Math.round(seriesMax || 5)),
+    ]),
+  );
+  const p50Cut = p50Raw
+    ? {
+        approval: Math.min(Math.round(p50Raw.appr), stageMax.approval),
+        prep: Math.min(Math.round(p50Raw.prep), stageMax.prep),
+        transit: Math.min(Math.round(p50Raw.transit), stageMax.transit),
+      }
+    : { approval: 0, prep: 0, transit: 0 };
+  const hasP50 = p50Cut.approval > 0 || p50Cut.prep > 0 || p50Cut.transit > 0;
+  const isAtP50 =
+    hasP50 &&
+    cut.approval === p50Cut.approval &&
+    cut.prep === p50Cut.prep &&
+    cut.transit === p50Cut.transit;
   const anyCut = cut.approval > 0 || cut.prep > 0 || cut.transit > 0;
   const scenText = sc && anyCut
-    ? `Kịch bản cắt duyệt ${num(cut.approval)}, chuẩn bị ${num(cut.prep)}, vận chuyển ${num(cut.transit)} ngày → tránh ${int(sc.avoided)} đơn trễ`
+    ? `Kịch bản cắt duyệt ${int(cut.approval)}, chuẩn bị ${int(cut.prep)}, vận chuyển ${int(cut.transit)} ngày → tránh ${int(sc.avoided)} đơn trễ`
     : "";
   const pp = promiseApi.data ? mapPromise(promiseApi.data) : null;
   const weightPolicyRows = mapWeightPolicyRows(policyApi.data);
@@ -780,7 +817,7 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
         </Note>
       </Block>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Block id="attr">
           {attrApi.error ? (
             <InlineError msg={attrApi.error} retry={attrApi.retry} />
@@ -821,14 +858,39 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
           </details>
         </Block>
 
-        <Block id="cut" aside={<button className="btn" onClick={() => setCut({ approval: 0, prep: 0, transit: 0 })}>Xoá</button>}>
+        <Block
+          id="cut"
+          aside={
+            <>
+              <button
+                type="button"
+                className={"btn " + (isAtP50 ? "btn-main" : "")}
+                disabled={!hasP50}
+                title="Đặt 3 thanh trượt về mức khả thi đưa các khâu về ngang mặt bằng chung (P50)"
+                onClick={() => setCut({ ...p50Cut })}
+              >
+                Đặt mức gợi ý (P50)
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!anyCut}
+                onClick={() => setCut({ approval: 0, prep: 0, transit: 0 })}
+              >
+                Xoá
+              </button>
+            </>
+          }
+        >
           <div aria-live="polite" aria-atomic="true">
             {sc && anyCut ? (
               <Takeaway>
                 Kịch bản này giúp <b>{routeLabel(cur.route)}</b> tránh được khoảng <b>{int(sc.avoided)}/{int(cur.lateOrders)}</b> đơn trễ (tỷ lệ trễ {pct(sc.baseline)} → {pct(sc.projected)}).
               </Takeaway>
             ) : (
-              <Takeaway>Kéo các thanh trượt để thử kịch bản cho <b>{routeLabel(cur.route)}</b>.</Takeaway>
+              <Takeaway>
+                Bấm <b>Đặt mức gợi ý (P50)</b> hoặc kéo thanh trượt để thử kịch bản cho <b>{routeLabel(cur.route)}</b>.
+              </Takeaway>
             )}
           </div>
           {scenarioApi.error ? (
@@ -837,38 +899,76 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
             <Skeleton h={110} />
           ) : (
             <>
-              <div className="space-y-1.5">
+              <div className="space-y-3">
                 {[
                   ["approval", "Duyệt thanh toán"],
                   ["prep", "Người bán chuẩn bị"],
                   ["transit", "Vận chuyển"],
-                ].map(([k, t]) => (
-                  <label key={k} className="flex items-center gap-3 text-xs">
-                    <span className="w-36">{t}</span>
-                    <input type="range" min="0" max={seriesMax} step="0.5" value={cut[k]} onChange={(e) => setCut({ ...cut, [k]: +e.target.value })} className="flex-1" aria-label={"Rút ngắn " + t} />
-                    <b className="w-16 text-right">{cut[k] > 0 ? `−${num(cut[k])}` : "0"} ngày</b>
-                  </label>
-                ))}
+                ].map(([k, t]) => {
+                  const maxDays = stageMax[k];
+                  const meanDays = sc?.stageMeans?.[k];
+                  const atTarget = p25Raw && maxDays === 0;
+                  return (
+                    <label key={k} className="flex items-center gap-3 text-xs">
+                      <span className="w-36 shrink-0 leading-tight">
+                        <span className="block">{t}</span>
+                        {meanDays != null && (
+                          <span className="block text-[11px] text-slate-500">
+                            TB hiện tại {num(meanDays, 1)} ngày
+                          </span>
+                        )}
+                      </span>
+                      <input
+                        type="range"
+                        min="0"
+                        max={atTarget ? 1 : maxDays}
+                        step="1"
+                        disabled={atTarget}
+                        value={atTarget ? 0 : Math.min(cut[k], maxDays)}
+                        onChange={(e) => setCut({ ...cut, [k]: +e.target.value })}
+                        className={"flex-1 " + (atTarget ? "opacity-40 cursor-not-allowed" : "")}
+                        aria-label={"Rút ngắn " + t}
+                      />
+                      <span className="w-24 shrink-0 text-right tabular-nums">
+                        {atTarget ? (
+                          <span className="text-[11px] font-medium text-teal-700">Đạt chuẩn P25</span>
+                        ) : (
+                          <>
+                            <b>{cut[k] > 0 ? `−${int(cut[k])}` : "0"}</b>
+                            <span className="text-slate-500"> / {int(maxDays)} ngày</span>
+                          </>
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
-              <div className="mt-3 bg-slate-50 rounded p-3 text-sm space-y-1">
-                <div>
-                  Giai đoạn nghẽn được xác định: <b>{STAGE_NAMES[sc.bottleneck] || sc.bottleneck}</b>
-                  {cur.rootCause?.owner ? <> · phụ trách <b>{cur.rootCause.owner}</b></> : null}
-                  {!sc.hasBottleneck && <span className="text-slate-500"> (không có giai đoạn vượt mức trung bình)</span>}
+              <div className="mt-4 grid grid-cols-3 gap-2">
+                <div className="rounded bg-slate-50 border border-slate-100 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">Tỷ lệ trễ hiện tại</div>
+                  <div className="text-base font-semibold text-slate-800 mt-0.5">{pct(sc.baseline)}</div>
                 </div>
-                {sc.series.length > 0 && (
-                  <div className="text-[11px] text-slate-500">
-                    Độ nhạy: cắt giai đoạn nghẽn 0–{seriesMax} ngày, tỷ lệ trễ {pct(sc.series[0].projected)} → {pct(sc.series[sc.series.length - 1].projected)}.
+                <div className="rounded bg-slate-50 border border-slate-100 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">Tỷ lệ trễ dự báo</div>
+                  <div className={"text-base font-semibold mt-0.5 " + (anyCut ? "text-teal-700" : "text-slate-800")}>{pct(sc.projected)}</div>
+                </div>
+                <div className="rounded bg-slate-50 border border-slate-100 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">Đơn trễ tránh được</div>
+                  <div className={"text-base font-semibold mt-0.5 " + (anyCut ? "text-teal-700" : "text-slate-800")}>
+                    {int(sc.avoided)}<span className="text-xs font-normal text-slate-500">/{int(cur.lateOrders)}</span>
                   </div>
-                )}
-                {anyCut && (
-                  <div className="pt-1">
-                    <button className="btn btn-main" disabled={posting} onClick={() => record({ id: cur.route, level: cur.level, text: scenText })}>
-                      Ghi nhận kịch bản
-                    </button>
-                  </div>
-                )}
+                </div>
               </div>
+              {anyCut && (
+                <div className="mt-3">
+                  <button className="btn btn-main" disabled={posting} onClick={() => record({ id: cur.route, level: cur.level, text: scenText })}>
+                    Ghi nhận kịch bản
+                  </button>
+                </div>
+              )}
+              <Note>
+                Mức gợi ý (P50) đưa các khâu về ngang mặt bằng chung; giới hạn tối đa là mức tham vọng theo top 25% nhanh nhất (P25, làm tròn số ngày nguyên). Mô phỏng theo giả định 1:1 và tự chặn theo thời gian thực của từng đơn.
+              </Note>
             </>
           )}
         </Block>

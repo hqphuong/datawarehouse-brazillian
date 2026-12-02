@@ -156,10 +156,12 @@ def scenario(d, route, cut):
     cause = M.root_cause(d, route)
     bottleneck = cause["stage"]
     base_cut = {k: v for k, v in cut.items() if k != bottleneck}
+    sub = d[d.route == route]
     return {
         **M.scenario(d, route, cut),
         "bottleneck": bottleneck,
         "has_bottleneck": cause["has_bottleneck"],
+        "stage_means": {s: float(sub[s].clip(lower=0).mean()) for s in M.STAGES},
         "series": M.sensitivity(d, route, bottleneck, base_cut=base_cut),
         "config": config(),
     }
