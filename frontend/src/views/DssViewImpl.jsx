@@ -780,7 +780,7 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
         </Note>
       </Block>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Block id="attr">
           {attrApi.error ? (
             <InlineError msg={attrApi.error} retry={attrApi.retry} />
@@ -837,7 +837,7 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
             <Skeleton h={110} />
           ) : (
             <>
-              <div className="space-y-1.5">
+              <div className="space-y-2.5">
                 {[
                   ["approval", "Duyệt thanh toán"],
                   ["prep", "Người bán chuẩn bị"],
@@ -850,25 +850,32 @@ export default function DssView({ year, setYear, sim, initRoute, onRouteContext 
                   </label>
                 ))}
               </div>
-              <div className="mt-3 bg-slate-50 rounded p-3 text-sm space-y-1">
-                <div>
-                  Giai đoạn nghẽn được xác định: <b>{STAGE_NAMES[sc.bottleneck] || sc.bottleneck}</b>
-                  {cur.rootCause?.owner ? <> · phụ trách <b>{cur.rootCause.owner}</b></> : null}
-                  {!sc.hasBottleneck && <span className="text-slate-500"> (không có giai đoạn vượt mức trung bình)</span>}
+              <div className="mt-4 grid grid-cols-3 gap-2">
+                <div className="rounded bg-slate-50 border border-slate-100 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">Tỷ lệ trễ hiện tại</div>
+                  <div className="text-base font-semibold text-slate-800 mt-0.5">{pct(sc.baseline)}</div>
                 </div>
-                {sc.series.length > 0 && (
-                  <div className="text-[11px] text-slate-500">
-                    Độ nhạy: cắt giai đoạn nghẽn 0–{seriesMax} ngày, tỷ lệ trễ {pct(sc.series[0].projected)} → {pct(sc.series[sc.series.length - 1].projected)}.
+                <div className="rounded bg-slate-50 border border-slate-100 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">Tỷ lệ trễ dự báo</div>
+                  <div className={"text-base font-semibold mt-0.5 " + (anyCut ? "text-teal-700" : "text-slate-800")}>{pct(sc.projected)}</div>
+                </div>
+                <div className="rounded bg-slate-50 border border-slate-100 px-3 py-2">
+                  <div className="text-[11px] text-slate-500">Đơn trễ tránh được</div>
+                  <div className={"text-base font-semibold mt-0.5 " + (anyCut ? "text-teal-700" : "text-slate-800")}>
+                    {int(sc.avoided)}<span className="text-xs font-normal text-slate-500">/{int(cur.lateOrders)}</span>
                   </div>
-                )}
-                {anyCut && (
-                  <div className="pt-1">
-                    <button className="btn btn-main" disabled={posting} onClick={() => record({ id: cur.route, level: cur.level, text: scenText })}>
-                      Ghi nhận kịch bản
-                    </button>
-                  </div>
-                )}
+                </div>
               </div>
+              {anyCut && (
+                <div className="mt-3">
+                  <button className="btn btn-main" disabled={posting} onClick={() => record({ id: cur.route, level: cur.level, text: scenText })}>
+                    Ghi nhận kịch bản
+                  </button>
+                </div>
+              )}
+              <Note>
+                Mô phỏng theo giả định 1:1 (rút 1 ngày ở một khâu thì đơn đến sớm 1 ngày, có chặn theo thời gian thực của từng đơn).
+              </Note>
             </>
           )}
         </Block>
